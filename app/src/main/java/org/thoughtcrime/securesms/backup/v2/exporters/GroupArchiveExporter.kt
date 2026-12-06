@@ -63,7 +63,8 @@ class GroupArchiveExporter(private val selfAci: ServiceId.ACI, private val curso
         hideStory = extras?.hideStory() ?: false,
         storySendMode = showAsStoryState.toRemote(),
         snapshot = decryptedGroup?.toRemote(isMember, selfAci) ?: Group.GroupSnapshot(),
-        avatarColor = cursor.requireString(RecipientTable.AVATAR_COLOR)?.let { AvatarColor.deserialize(it) }?.toRemote()
+        avatarColor = cursor.requireString(RecipientTable.AVATAR_COLOR)?.let { AvatarColor.deserialize(it) }?.toRemote(),
+        deletedTombstone = decryptedGroup?.isDeletedDataTombstone == true
       )
     )
   }
@@ -96,8 +97,8 @@ private fun DecryptedGroup.toRemote(isMember: Boolean, selfAci: ServiceId.ACI): 
     membersPendingAdminApproval = this.requestingMembers.map { it.toRemote() },
     inviteLinkPassword = this.inviteLinkPassword,
     description = this.description.takeUnless { it.isBlank() }?.let { Group.GroupAttributeBlob(descriptionText = it) },
-    announcements_only = this.isAnnouncementGroup == EnabledState.ENABLED,
-    members_banned = this.bannedMembers.map { it.toRemote() },
+    announcementsOnly = this.isAnnouncementGroup == EnabledState.ENABLED,
+    membersBanned = this.bannedMembers.map { it.toRemote() },
     terminated = this.terminated
   )
 }

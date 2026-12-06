@@ -17,9 +17,7 @@ import org.signal.core.util.AppForegroundObserver
 import org.signal.core.util.SleepTimer
 import org.signal.core.util.logging.Log
 import org.thoughtcrime.securesms.clockskew.ClockSkewDetector
-import org.thoughtcrime.securesms.dependencies.AppDependencies
 import org.thoughtcrime.securesms.keyvalue.SignalStore
-import org.thoughtcrime.securesms.util.TextSecurePreferences
 import org.whispersystems.signalservice.api.websocket.HealthMonitor
 import org.whispersystems.signalservice.api.websocket.SignalWebSocket
 import org.whispersystems.signalservice.api.websocket.WebSocketConnectionState
@@ -91,13 +89,13 @@ class SignalWebSocketHealthMonitor(
         }
         WebSocketConnectionState.CONNECTED -> {
           if (webSocket is SignalWebSocket.AuthenticatedWebSocket) {
-            TextSecurePreferences.setUnauthorizedReceived(AppDependencies.application, false)
+            SignalStore.account.isUnauthorizedReceived = false
           }
           failedInConnecting = false
         }
         WebSocketConnectionState.AUTHENTICATION_FAILED -> {
           if (webSocket is SignalWebSocket.AuthenticatedWebSocket) {
-            TextSecurePreferences.setUnauthorizedReceived(AppDependencies.application, true)
+            SignalStore.account.isUnauthorizedReceived = true
           }
         }
         WebSocketConnectionState.REMOTE_DEPRECATED -> {
@@ -177,7 +175,7 @@ class SignalWebSocketHealthMonitor(
   }
 
   private fun sendKeepAlives(): Boolean {
-    return needsKeepAlive && webSocket?.shouldSendKeepAlives() == true
+    return needsKeepAlive && webSocket?.hasKeepAliveTokens() == true
   }
 
   /**
@@ -210,8 +208,7 @@ class SignalWebSocketHealthMonitor(
             webSocket?.sendKeepAlive()
             hasSentKeepAlive = true
           }
-        } catch (e: InterruptedException) {
-          // Stopped
+        } catch (_: InterruptedException) {
         } catch (e: Throwable) {
           Log.w(TAG, e)
         }

@@ -5,9 +5,8 @@
 
 package org.signal.mediasend.screens.select
 
-import androidx.lifecycle.ViewModel
-import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -46,7 +45,7 @@ internal class MediaSelectViewModel(
   /** Passed straight through: the rail follows it, and nothing about it is this screen's to decide. */
   val selectionAdditions: Flow<Media>,
   private val repository: MediaSendRepository = MediaSendDependencies.mediaSendRepository
-) : EventDrivenViewModel<MediaSelectScreenEvents>(TAG) {
+) : EventDrivenViewModel<MediaSelectScreenEvents>(TAG, shouldLogEvents = false) {
 
   companion object {
     private val TAG = Log.tag(MediaSelectViewModel::class)
@@ -68,6 +67,9 @@ internal class MediaSelectViewModel(
       )
     }
   )
+
+  private var mayBeStale = false
+  private var refreshJob: Job? = null
 
   val state: StateFlow<MediaSelectState> = _state.asStateFlow()
 
@@ -96,7 +98,12 @@ internal class MediaSelectViewModel(
       MediaSelectScreenEvents.NavigateToEdit -> parentEventEmitter(MediaSendFlowEvent.NavigateToEdit)
       MediaSelectScreenEvents.NavigateToCamera -> parentEventEmitter(MediaSendFlowEvent.NavigateToCamera)
       MediaSelectScreenEvents.NavigateBack -> parentEventEmitter(MediaSendFlowEvent.NavigateBackFromSelect)
-      MediaSelectScreenEvents.Refresh -> refresh()
+      MediaSelectScreenEvents.Paused -> mayBeStale = true
+      MediaSelectScreenEvents.Resumed -> {
+        if (mayBeStale) {
+          refresh()
+        }
+      }
       MediaSelectScreenEvents.RequestMediaPermissions -> requestReadMediaPermissions(reportDenial = true)
       MediaSelectScreenEvents.SelectMorePhotos -> requestReadMediaPermissions(reportDenial = false)
     }
@@ -116,7 +123,10 @@ internal class MediaSelectViewModel(
    * re-read even when it looks like nothing about the folder has changed.
    */
   private fun refresh() {
-    viewModelScope.launch {
+    mayBeStale = false
+
+    refreshJob?.cancel()
+    refreshJob = viewModelScope.launch {
       val mediaPermissions = MediaPermissions.current()
 
       val reloaded: MediaSelectState = when (val snapshot = _state.value) {
@@ -153,18 +163,6 @@ internal class MediaSelectViewModel(
       }
 
       refresh()
-    }
-  }
-
-  class Factory(
-    private val parentState: StateFlow<MediaSendFlowState>,
-    private val parentEventEmitter: (MediaSendFlowEvent) -> Unit,
-    private val mediaFolder: MediaFolder?,
-    private val selectionAdditions: Flow<Media>
-  ) : ViewModelProvider.Factory {
-    @Suppress("UNCHECKED_CAST")
-    override fun <T : ViewModel> create(modelClass: Class<T>): T {
-      return MediaSelectViewModel(parentState, parentEventEmitter, mediaFolder, selectionAdditions) as T
     }
   }
 }

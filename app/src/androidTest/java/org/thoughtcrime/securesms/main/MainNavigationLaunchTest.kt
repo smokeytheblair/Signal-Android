@@ -16,6 +16,7 @@ import android.view.View
 import android.view.ViewGroup
 import android.widget.TextView
 import androidx.compose.ui.node.RootForTest
+import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getAllSemanticsNodes
 import androidx.compose.ui.semantics.getOrNull
@@ -29,19 +30,16 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.signal.core.models.media.Media
+import org.signal.core.models.recipients.RecipientId
 import org.thoughtcrime.securesms.MainActivity
 import org.thoughtcrime.securesms.R
-import org.thoughtcrime.securesms.calls.log.CallLogFragment
 import org.thoughtcrime.securesms.conversation.ConversationArgs
 import org.thoughtcrime.securesms.conversation.ConversationIntents
 import org.thoughtcrime.securesms.conversation.v2.ConversationFragment
-import org.thoughtcrime.securesms.conversationlist.ConversationListArchiveFragment
-import org.thoughtcrime.securesms.conversationlist.ConversationListFragment
 import org.thoughtcrime.securesms.dependencies.AppDependencies
 import org.thoughtcrime.securesms.mediasend.v3.MediaSendV3Activity
 import org.thoughtcrime.securesms.recipients.Recipient
-import org.thoughtcrime.securesms.recipients.RecipientId
-import org.thoughtcrime.securesms.stories.landing.StoriesLandingFragment
+import org.thoughtcrime.securesms.stories.landing.StoriesLandingTestTags
 import org.thoughtcrime.securesms.testing.SignalActivityRule
 import java.io.ByteArrayOutputStream
 import java.util.Collections
@@ -62,10 +60,12 @@ class MainNavigationLaunchTest {
   private val recipient: RecipientId get() = harness.others.first()
 
   /**
-   * Share-target cold-launch regression test. Pre-fix, wrapNavigator() re-routed the
-   * early-staged Conversation through goTo(), whose async wallpaper-prefetch path emitted
-   * a SECOND internalDetailLocation with a fresh ConversationArgs — recreating the
-   * fragment and dropping share data.
+   * Share-target cold-launch regression test. Originally, replaying a deferred navigation request
+   * once the navigator went live re-routed the early-staged Conversation through goTo(), whose async
+   * wallpaper-prefetch path pushed a SECOND entry with a fresh ConversationArgs — recreating the
+   * fragment and dropping share data. The deferral is gone now that the back stacks are owned by the
+   * view-model and can be pushed to whether or not a composition is alive, but the double-create this
+   * guards against is worth keeping a test on.
    */
   @Test
   fun coldLaunch_shareIntent_createsFragmentExactlyOnceWithShareData() {
@@ -93,9 +93,9 @@ class MainNavigationLaunchTest {
             appendLine("--- diagnostic dump ---")
             appendLine("fragments observed: ${recorder.allCreated}")
             appendLine("activity fragments: ${launched.activity.supportFragmentManager.fragments.map { it::class.simpleName }}")
-            appendLine("vm.currentListLocation: ${vm.mainNavigationState.value.currentListLocation}")
+            appendLine("vm.currentListLocation: ${vm.mainNavigationBarState.value.currentListLocation}")
             appendLine("vm.detailLocation: ${vm.detailLocation.value}")
-            appendLine("vm.chatsBackStackEntries: ${vm.chatsBackStackEntries.toList()}")
+            appendLine("vm.navigator[MainListRoute.Chats]: ${vm.navigator[MainListRoute.Chats].toList()}")
           }
         }
         throw IllegalStateException("${e.message}\n$state", e)
@@ -225,22 +225,22 @@ class MainNavigationLaunchTest {
         "Expected shareDataTimestamp=-1 for notification path, got ${args.shareDataTimestamp}"
       }
       val vm = runOnMainSync { launched.activity.mainNavigationViewModel() }
-      check(vm.mainNavigationState.value.currentListLocation == MainNavigationListLocation.CHATS) {
-        "Expected currentListLocation=CHATS, got ${vm.mainNavigationState.value.currentListLocation}"
+      check(vm.mainNavigationBarState.value.currentListLocation == MainListRoute.Chats) {
+        "Expected currentListLocation=CHATS, got ${vm.mainNavigationBarState.value.currentListLocation}"
       }
     }
   }
 
   @Test
   fun coldLaunch_tabIntent_setsListLocation() {
-    val intent = tabIntent(MainNavigationListLocation.CALLS)
+    val intent = tabIntent(MainListRoute.Calls)
     launchSync(intent).use { launched ->
       val recorder = launched.recorder
-      awaitListFragment(launched, MainNavigationListLocation.CALLS)
+      awaitListPane(launched, MainListRoute.Calls)
 
       val vm = runOnMainSync { launched.activity.mainNavigationViewModel() }
-      check(vm.mainNavigationState.value.currentListLocation == MainNavigationListLocation.CALLS) {
-        "Expected VM CALLS, got ${vm.mainNavigationState.value.currentListLocation}"
+      check(vm.mainNavigationBarState.value.currentListLocation == MainListRoute.Calls) {
+        "Expected VM CALLS, got ${vm.mainNavigationBarState.value.currentListLocation}"
       }
       Thread.sleep(750)
       check(recorder.createdArgs.isEmpty()) {
@@ -249,25 +249,23 @@ class MainNavigationLaunchTest {
     }
   }
 
-  /**
-   * Locks down present cold-launch behaviour for KEY_DETAIL_LOCATION: today it is only
-   * consumed by onNewIntent. If a future change starts handling it on cold launch, this
-   * test should fail and force a deliberate decision.
-   */
   @Test
-  fun coldLaunch_detailLocationIntent_isNoOpToday() {
-    val intent = detailLocationIntent(MainNavigationDetailLocation.Chats.ConversationSettings(recipient))
+  fun coldLaunch_storiesTabIntent_showsStoriesList() {
+    val intent = tabIntent(MainListRoute.Stories)
     launchSync(intent).use { launched ->
       val recorder = launched.recorder
-      Thread.sleep(1500)
-      check(recorder.createdArgs.isEmpty()) {
-        "KEY_DETAIL_LOCATION is currently only handled by onNewIntent. If a future change " +
-          "starts handling it on cold launch, update or delete this test. Got: ${recorder.allCreated}"
+      awaitListPane(launched, MainListRoute.Stories)
+      await(timeoutMs = 10_000, description = "stories list rendered") {
+        StoriesLandingTestTags.SCROLLER in launched.activity.composeTestTags()
       }
+
       val vm = runOnMainSync { launched.activity.mainNavigationViewModel() }
-      val staged = runOnMainSync { vm.chatsBackStackEntries.filterNot { it is MainNavigationDetailLocation.Empty } }
-      check(staged.isEmpty()) {
-        "Expected no detail to be staged on the chats back stack, got $staged"
+      check(vm.mainNavigationBarState.value.currentListLocation == MainListRoute.Stories) {
+        "Expected VM STORIES, got ${vm.mainNavigationBarState.value.currentListLocation}"
+      }
+      Thread.sleep(750)
+      check(recorder.createdArgs.isEmpty()) {
+        "Expected no ConversationFragment for tab launch, got ${recorder.createdArgs.size}"
       }
     }
   }
@@ -277,11 +275,11 @@ class MainNavigationLaunchTest {
     val intent = deepLinkIntent(Uri.parse("https://signal.org/test-not-a-real-deeplink"))
     launchSync(intent).use { launched ->
       val recorder = launched.recorder
-      awaitListFragment(launched, MainNavigationListLocation.CHATS)
+      awaitListPane(launched, MainListRoute.Chats)
 
       val vm = runOnMainSync { launched.activity.mainNavigationViewModel() }
-      check(vm.mainNavigationState.value.currentListLocation == MainNavigationListLocation.CHATS) {
-        "Expected CHATS for deep-link launch, got ${vm.mainNavigationState.value.currentListLocation}"
+      check(vm.mainNavigationBarState.value.currentListLocation == MainListRoute.Chats) {
+        "Expected CHATS for deep-link launch, got ${vm.mainNavigationBarState.value.currentListLocation}"
       }
       check(recorder.createdArgs.isEmpty()) {
         "Expected no ConversationFragment for deep-link launch, got ${recorder.createdArgs.size}"
@@ -294,16 +292,16 @@ class MainNavigationLaunchTest {
     val intent = Intent(context, MainActivity::class.java)
     launchSync(intent).use { launched ->
       val recorder = launched.recorder
-      awaitListFragment(launched, MainNavigationListLocation.CHATS)
+      awaitListPane(launched, MainListRoute.Chats)
 
       val vm = runOnMainSync { launched.activity.mainNavigationViewModel() }
-      check(vm.mainNavigationState.value.currentListLocation == MainNavigationListLocation.CHATS) {
-        "Expected default CHATS, got ${vm.mainNavigationState.value.currentListLocation}"
+      check(vm.mainNavigationBarState.value.currentListLocation == MainListRoute.Chats) {
+        "Expected default CHATS, got ${vm.mainNavigationBarState.value.currentListLocation}"
       }
       Thread.sleep(750)
       val detailLocation = runOnMainSync { vm.detailLocation.value }
-      check(detailLocation == MainNavigationDetailLocation.Empty) {
-        "Expected Empty detail location, got $detailLocation"
+      check(detailLocation == null) {
+        "Expected no detail location, got $detailLocation"
       }
       check(recorder.createdArgs.isEmpty()) {
         "Expected no ConversationFragment for bare launch, got ${recorder.createdArgs.size}"
@@ -340,7 +338,7 @@ class MainNavigationLaunchTest {
   }
 
   /**
-   * Mid-conversation onNewIntent with `KEY_DETAIL_LOCATION = Empty` — the contract used
+   * Mid-conversation onNewIntent with `KEY_EXIT_DETAIL`, the contract used
    * by [ConversationSettingsFragment.goToConversationList] to drop back to the chat list
    * on phones. No new ConversationFragment should be added.
    */
@@ -353,23 +351,23 @@ class MainNavigationLaunchTest {
       }
       val baseline = recorder.createdArgs.size
 
-      val warmIntent = detailLocationIntent(MainNavigationDetailLocation.Empty)
+      val warmIntent = MainActivity.clearTopAndExitDetail(context)
       runOnMainSync {
         InstrumentationRegistry.getInstrumentation().callActivityOnNewIntent(launched.activity, warmIntent)
       }
 
-      await(description = "no new ConversationFragment after Empty detail intent") {
+      await(description = "no new ConversationFragment after exit-detail intent") {
         recorder.createdArgs.size == baseline
       }
 
       val vm = runOnMainSync { launched.activity.mainNavigationViewModel() }
 
-      await(description = "conversation cleared from chats back stack after Empty detail intent") {
-        vm.chatsBackStackEntries.none { it is MainNavigationDetailLocation.Conversation }
+      await(description = "conversation cleared from chats back stack after exit-detail intent") {
+        vm.navigator[MainListRoute.Chats].none { it is MainDetailRoute.Conversation }
       }
 
-      check(vm.mainNavigationState.value.currentListLocation == MainNavigationListLocation.CHATS) {
-        "Expected CHATS, got ${vm.mainNavigationState.value.currentListLocation}"
+      check(vm.mainNavigationBarState.value.currentListLocation == MainListRoute.Chats) {
+        "Expected CHATS, got ${vm.mainNavigationBarState.value.currentListLocation}"
       }
     }
   }
@@ -377,18 +375,18 @@ class MainNavigationLaunchTest {
   @Test
   fun warmStart_onNewIntent_tabIntent_switchesList() {
     launchSync(Intent(context, MainActivity::class.java)).use { launched ->
-      awaitListFragment(launched, MainNavigationListLocation.CHATS)
+      awaitListPane(launched, MainListRoute.Chats)
 
-      val warmIntent = tabIntent(MainNavigationListLocation.CALLS)
+      val warmIntent = tabIntent(MainListRoute.Calls)
       runOnMainSync {
         InstrumentationRegistry.getInstrumentation().callActivityOnNewIntent(launched.activity, warmIntent)
       }
 
-      awaitListFragment(launched, MainNavigationListLocation.CALLS)
+      awaitListPane(launched, MainListRoute.Calls)
 
       val vm = runOnMainSync { launched.activity.mainNavigationViewModel() }
-      check(vm.mainNavigationState.value.currentListLocation == MainNavigationListLocation.CALLS) {
-        "Expected VM CALLS, got ${vm.mainNavigationState.value.currentListLocation}"
+      check(vm.mainNavigationBarState.value.currentListLocation == MainListRoute.Calls) {
+        "Expected VM CALLS, got ${vm.mainNavigationBarState.value.currentListLocation}"
       }
       check(launched.recorder.createdArgs.isEmpty()) {
         "Expected no ConversationFragment for tab switch, got ${launched.recorder.createdArgs.size}"
@@ -427,22 +425,23 @@ class MainNavigationLaunchTest {
 
   @Test
   fun recreate_midTab_restoresTab() {
-    launchSync(tabIntent(MainNavigationListLocation.CALLS)).use { launched ->
-      awaitListFragment(launched, MainNavigationListLocation.CALLS)
+    launchSync(tabIntent(MainListRoute.Calls)).use { launched ->
+      awaitListPane(launched, MainListRoute.Calls)
 
-      runOnMainSync { launched.activity.recreate() }
+      val beforeRecreate = launched.activity
+      runOnMainSync { beforeRecreate.recreate() }
 
-      // Verify the user-visible tab content rebinds after recreate, not just the VM. The
-      // recorder removes destroyed fragments, so this only passes once the post-recreate
-      // CallLogFragment instance is attached.
-      awaitListFragment(launched, MainNavigationListLocation.CALLS)
+      // Verify the user-visible tab content rebinds after recreate, not just the VM. Waiting for
+      // the new activity first means the pane check reads the post-recreate UI, not the old one.
+      await(timeoutMs = 10_000, description = "MainActivity recreated") { launched.activity !== beforeRecreate }
+      awaitListPane(launched, MainListRoute.Calls)
 
       // launched.activity returns the *latest* MainActivity (the holder updates in
       // onActivityCreated), so this reads the post-recreate VM instance.
       val location = runOnMainSync {
-        launched.activity.mainNavigationViewModel().mainNavigationState.value.currentListLocation
+        launched.activity.mainNavigationViewModel().mainNavigationBarState.value.currentListLocation
       }
-      check(location == MainNavigationListLocation.CALLS) {
+      check(location == MainListRoute.Calls) {
         "Expected VM CALLS post-recreate, got $location"
       }
       check(launched.recorder.createdArgs.isEmpty()) {
@@ -573,14 +572,9 @@ class MainNavigationLaunchTest {
     }
   }
 
-  private fun tabIntent(tab: MainNavigationListLocation): Intent {
+  private fun tabIntent(tab: MainListRoute): Intent {
     return Intent(context, MainActivity::class.java)
       .putExtra("STARTING_TAB", tab)
-  }
-
-  private fun detailLocationIntent(location: MainNavigationDetailLocation): Intent {
-    return Intent(context, MainActivity::class.java)
-      .putExtra("DETAIL_LOCATION", location)
   }
 
   private fun realBlob(bytes: ByteArray, mimeType: String): Uri {
@@ -737,29 +731,23 @@ class MainNavigationLaunchTest {
   }
 
   /**
-   * MainActivity hosts each tab as a different [Fragment] via Compose's `AndroidFragment`
-   * (see MainActivity.kt:662-698). The user sees the content of whichever one is currently
-   * attached, so a tab assertion that reads the FragmentManager is a real user-visible
-   * signal — strictly stronger than reading the VM's `currentListLocation`.
+   * Every semantics node in the activity's Compose hierarchy. Some screens are Compose end-to-end, so
+   * there is no view to findViewById; and the looper never goes idle here (see [launchSync]), which
+   * rules out the idle-synchronized matchers of a Compose test rule. Main-thread read — [await]
+   * already provides that.
    */
-  private fun listFragmentClass(location: MainNavigationListLocation): Class<out Fragment> = when (location) {
-    MainNavigationListLocation.CHATS -> ConversationListFragment::class.java
-    MainNavigationListLocation.ARCHIVE -> ConversationListArchiveFragment::class.java
-    MainNavigationListLocation.CALLS -> CallLogFragment::class.java
-    MainNavigationListLocation.STORIES -> StoriesLandingFragment::class.java
+  private fun Activity.semanticsNodes(): List<SemanticsNode> {
+    return window.decorView.composeRoots().flatMap { it.semanticsOwner.getAllSemanticsNodes(mergingEnabled = false) }
   }
 
-  /**
-   * Every string the activity's Compose hierarchy is currently rendering, read straight off the
-   * semantics tree. Media send is Compose end-to-end, so there is no view to findViewById; and the
-   * looper never goes idle here (see [launchSync]), which rules out the idle-synchronized matchers
-   * of a Compose test rule. Main-thread read — [await] already provides that.
-   */
+  /** Every string the activity's Compose hierarchy is currently rendering. Main-thread read. */
   private fun Activity.composeTexts(): List<String> {
-    return window.decorView.composeRoots()
-      .flatMap { it.semanticsOwner.getAllSemanticsNodes(mergingEnabled = false) }
-      .flatMap { it.config.getOrNull(SemanticsProperties.Text).orEmpty() }
-      .map { it.text }
+    return semanticsNodes().flatMap { it.config.getOrNull(SemanticsProperties.Text).orEmpty() }.map { it.text }
+  }
+
+  /** Every test tag in the activity's Compose hierarchy. Main-thread read. */
+  private fun Activity.composeTestTags(): List<String> {
+    return semanticsNodes().mapNotNull { it.config.getOrNull(SemanticsProperties.TestTag) }
   }
 
   private fun View.composeRoots(): List<RootForTest> {
@@ -775,14 +763,19 @@ class MainNavigationLaunchTest {
     return roots
   }
 
-  private fun awaitListFragment(launched: LaunchedActivity, location: MainNavigationListLocation) {
-    val expected = listFragmentClass(location)
+  /**
+   * Waits until [location]'s list pane is on screen. Every pane is tagged with [MainListPaneTestTags] where
+   * MainNavigation composes it, so this is the same check whether the tab is a fragment or a composable.
+   */
+  private fun awaitListPane(launched: LaunchedActivity, location: MainListRoute) {
+    val expected = MainListPaneTestTags.pane(location)
     try {
-      await(timeoutMs = 10_000, description = "${expected.simpleName} attached for $location") {
-        launched.recorder.isAttached(expected)
+      await(timeoutMs = 10_000, description = "$expected shown for $location") {
+        expected in launched.activity.composeTestTags()
       }
     } catch (e: IllegalStateException) {
-      throw IllegalStateException("${e.message}; currently attached: ${launched.recorder.attachedNames()}", e)
+      val shown = runOnMainSync { launched.activity.composeTestTags().filter { it.startsWith(MainListPaneTestTags.PREFIX) } }
+      throw IllegalStateException("${e.message}; list panes shown: $shown", e)
     }
   }
 
@@ -798,25 +791,14 @@ class MainNavigationLaunchTest {
     val createdArgs: MutableList<ConversationArgs> = mutableListOf()
     val allCreated: MutableList<String> = mutableListOf()
     private val active: MutableList<ConversationFragment> = mutableListOf()
-    private val attached: MutableList<Fragment> = mutableListOf()
     var destroyedCount: Int = 0
       private set
 
     /** Most-recently-added still-attached ConversationFragment, or null. Main-thread read. */
     fun latestActive(): ConversationFragment? = active.lastOrNull()
 
-    /**
-     * Exact class match (not [Class.isInstance]) — `ConversationListArchiveFragment`
-     * extends `ConversationListFragment`, so an `isInstance` check for CHATS would falsely
-     * pass when the archive list is attached.
-     */
-    fun isAttached(clazz: Class<out Fragment>): Boolean = attached.any { it::class.java == clazz }
-
-    fun attachedNames(): List<String> = attached.map { it::class.simpleName ?: it::class.java.name }
-
     override fun onFragmentCreated(fm: FragmentManager, f: Fragment, savedInstanceState: android.os.Bundle?) {
       allCreated += f::class.simpleName ?: f::class.java.name
-      attached += f
       if (f is ConversationFragment) {
         createdArgs += ConversationIntents.readArgsFromBundle(f.requireArguments())
         active += f
@@ -824,7 +806,6 @@ class MainNavigationLaunchTest {
     }
 
     override fun onFragmentDestroyed(fm: FragmentManager, f: Fragment) {
-      attached.remove(f)
       if (f is ConversationFragment) {
         active.remove(f)
         destroyedCount++

@@ -15,9 +15,11 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.rx3.await
 import kotlinx.coroutines.withContext
+import org.signal.core.models.recipients.RecipientId
 import org.signal.core.util.logging.Log
 import org.signal.network.NetworkResult
 import org.thoughtcrime.securesms.contacts.management.ContactsManagementRepository
+import org.thoughtcrime.securesms.contacts.management.ContactsManagementRepository.DeleteEligibility
 import org.thoughtcrime.securesms.contacts.sync.ContactDiscovery
 import org.thoughtcrime.securesms.conversation.NewConversationUiState.UserMessage.Info
 import org.thoughtcrime.securesms.conversation.NewConversationUiState.UserMessage.Prompt
@@ -25,7 +27,6 @@ import org.thoughtcrime.securesms.dependencies.AppDependencies
 import org.thoughtcrime.securesms.keyvalue.SignalStore
 import org.thoughtcrime.securesms.recipients.PhoneNumber
 import org.thoughtcrime.securesms.recipients.Recipient
-import org.thoughtcrime.securesms.recipients.RecipientId
 import org.thoughtcrime.securesms.recipients.RecipientRepository
 import org.thoughtcrime.securesms.recipients.ui.RecipientSelection
 
@@ -34,7 +35,13 @@ class NewConversationViewModel : ViewModel() {
     private val TAG = Log.tag(NewConversationViewModel::class)
   }
 
-  private val internalUiState = MutableStateFlow(NewConversationUiState())
+  private val internalUiState = MutableStateFlow(
+    NewConversationUiState(
+      showSetUpUsernameBanner = SignalStore.account.isPhoneNumberless &&
+        SignalStore.account.username == null &&
+        !SignalStore.uiHints.hasDismissedSetUpUsernameBanner()
+    )
+  )
   val uiState: StateFlow<NewConversationUiState> = internalUiState.asStateFlow()
 
   private val contactsManagementRepo = ContactsManagementRepository(AppDependencies.application)
@@ -110,6 +117,35 @@ class NewConversationViewModel : ViewModel() {
     }
   }
 
+  /**
+   * @return Whether to open the delete screen for [recipient]. When it can't be deleted, the reason is shown instead.
+   */
+  suspend fun checkCanOpenDeleteScreen(recipient: Recipient): Boolean {
+    return when (contactsManagementRepo.getDeleteEligibility(recipient.id)) {
+      DeleteEligibility.Eligible,
+      is DeleteEligibility.SharedGroups -> {
+        true
+      }
+      DeleteEligibility.SystemContact -> {
+        internalUiState.update { it.copy(userMessage = Prompt.CannotDeleteSystemContact(recipient)) }
+        false
+      }
+      DeleteEligibility.NotAContact,
+      DeleteEligibility.NoServiceId -> {
+        false
+      }
+    }
+  }
+
+  fun onRecipientDeleted(contactName: String) {
+    internalUiState.update {
+      it.copy(
+        shouldResetContactsList = true,
+        userMessage = Info.RecipientDeleted(contactName)
+      )
+    }
+  }
+
   fun showBlockConfirmation(recipient: Recipient) {
     internalUiState.update {
       it.copy(userMessage = Prompt.ConfirmBlockRecipient(recipient))
@@ -176,21 +212,29 @@ class NewConversationViewModel : ViewModel() {
   fun clearUserMessage() {
     internalUiState.update { it.copy(userMessage = null) }
   }
+
+  fun dismissSetUpUsernameBanner() {
+    SignalStore.uiHints.markHasDismissedSetUpUsernameBanner()
+    internalUiState.update { it.copy(showSetUpUsernameBanner = false) }
+  }
 }
 
 data class NewConversationUiState(
-  val forceSplitPaneOnCompactLandscape: Boolean = SignalStore.internal.forceSplitPane,
   val searchQuery: String = "",
   val isLookingUpRecipient: Boolean = false,
   val isRefreshingContacts: Boolean = false,
   val shouldResetContactsList: Boolean = false,
   val pendingDestination: RecipientId? = null,
-  val userMessage: UserMessage? = null
+  val userMessage: UserMessage? = null,
+  val showSetUpUsernameBanner: Boolean = false
 ) {
   sealed interface UserMessage {
     sealed interface Info : UserMessage {
       data class RecipientRemoved(val recipient: Recipient) : Info
       data class RecipientBlocked(val recipient: Recipient) : Info
+      data class RecipientDeleted(val contactName: String) : Info {
+        override fun toString(): String = "RecipientDeleted"
+      }
       data class RecipientLookupFailed(val failure: RecipientRepository.LookupResult.Failure) : Info
       data object UserAlreadyInAnotherCall : Info
       data object ContactsRefreshFailed : Info
@@ -199,6 +243,7 @@ data class NewConversationUiState(
     sealed interface Prompt : UserMessage {
       data class ConfirmRemoveRecipient(val recipient: Recipient) : Prompt
       data class ConfirmBlockRecipient(val recipient: Recipient) : Prompt
+      data class CannotDeleteSystemContact(val recipient: Recipient) : Prompt
     }
   }
 }

@@ -10,15 +10,22 @@ import androidx.core.content.contentValuesOf
 import com.fasterxml.jackson.annotation.JsonProperty
 import org.json.JSONObject
 import org.jsoup.helper.StringUtil
+import org.signal.core.database.SqlUtil
+import org.signal.core.database.delete
+import org.signal.core.database.exists
+import org.signal.core.database.select
+import org.signal.core.database.update
+import org.signal.core.database.updateAll
+import org.signal.core.database.withinTransaction
 import org.signal.core.models.ServiceId
+import org.signal.core.models.ServiceId.ACI
+import org.signal.core.models.recipients.RecipientId
 import org.signal.core.util.CursorUtil
 import org.signal.core.util.JsonUtils
 import org.signal.core.util.JsonUtils.SaneJSONObject
 import org.signal.core.util.LRUCache
-import org.signal.core.util.SqlUtil
 import org.signal.core.util.Stopwatch
-import org.signal.core.util.delete
-import org.signal.core.util.exists
+import org.signal.core.util.concurrent.SignalExecutors
 import org.signal.core.util.logging.Log
 import org.signal.core.util.or
 import org.signal.core.util.readToList
@@ -33,13 +40,10 @@ import org.signal.core.util.requireInt
 import org.signal.core.util.requireLong
 import org.signal.core.util.requireLongOrNull
 import org.signal.core.util.requireString
-import org.signal.core.util.select
 import org.signal.core.util.toInt
-import org.signal.core.util.update
-import org.signal.core.util.updateAll
-import org.signal.core.util.withinTransaction
 import org.signal.libsignal.zkgroup.InvalidInputException
 import org.signal.libsignal.zkgroup.groups.GroupMasterKey
+import org.signal.storageservice.storage.protos.groups.local.DecryptedPendingMember
 import org.thoughtcrime.securesms.components.settings.app.chats.folders.ChatFolderRecord
 import org.thoughtcrime.securesms.conversationlist.model.ConversationFilter
 import org.thoughtcrime.securesms.database.MessageTable.MarkedMessageInfo
@@ -70,16 +74,17 @@ import org.thoughtcrime.securesms.keyvalue.SignalStore
 import org.thoughtcrime.securesms.mms.SlideDeck
 import org.thoughtcrime.securesms.mms.StickerSlide
 import org.thoughtcrime.securesms.notifications.v2.ConversationId
+import org.thoughtcrime.securesms.ratelimit.RateLimitUtil
 import org.thoughtcrime.securesms.recipients.Recipient
 import org.thoughtcrime.securesms.recipients.RecipientCreator
-import org.thoughtcrime.securesms.recipients.RecipientId
+import org.thoughtcrime.securesms.recipients.RecipientIds
 import org.thoughtcrime.securesms.recipients.RecipientUtil
 import org.thoughtcrime.securesms.storage.StorageSyncHelper
 import org.thoughtcrime.securesms.util.ConversationUtil
 import org.thoughtcrime.securesms.util.SignalTrace
-import org.thoughtcrime.securesms.util.TextSecurePreferences
 import org.thoughtcrime.securesms.util.isPoll
 import org.thoughtcrime.securesms.util.isScheduled
+import org.whispersystems.signalservice.api.groupsv2.DecryptedGroupUtil
 import org.whispersystems.signalservice.api.storage.SignalAccountRecord
 import org.whispersystems.signalservice.api.storage.SignalContactRecord
 import org.whispersystems.signalservice.api.storage.SignalGroupV2Record
@@ -98,6 +103,7 @@ class ThreadTable(context: Context, databaseHelper: SignalDatabase) : DatabaseTa
 
   companion object {
     private val TAG = Log.tag(ThreadTable::class.java)
+    private const val UNBLOCK_SEND_JOBS_DEDUPE_KEY = "unblock-send-jobs-for-deleted-messages"
 
     const val TABLE_NAME = "thread"
     const val ID = "_id"
@@ -126,6 +132,8 @@ class ThreadTable(context: Context, databaseHelper: SignalDatabase) : DatabaseTa
     const val PINNED_ORDER = "pinned_order"
     const val UNREAD_SELF_MENTION_COUNT = "unread_self_mention_count"
     const val ACTIVE = "active"
+    const val LAST_UNREAD_REMINDER = "last_unread_reminder"
+    const val PENDING_MESSAGE_DELETE_BEFORE = "pending_message_delete_before"
 
     const val MAX_CACHE_SIZE = 1000
 
@@ -157,7 +165,9 @@ class ThreadTable(context: Context, databaseHelper: SignalDatabase) : DatabaseTa
         $UNREAD_SELF_MENTION_COUNT INTEGER DEFAULT 0,
         $ACTIVE INTEGER DEFAULT 0,
         $SNIPPET_MESSAGE_EXTRAS BLOB DEFAULT NULL,
-        $SNIPPET_MESSAGE_ID INTEGER DEFAULT 0
+        $SNIPPET_MESSAGE_ID INTEGER DEFAULT 0,
+        $LAST_UNREAD_REMINDER INTEGER DEFAULT 0,
+        $PENDING_MESSAGE_DELETE_BEFORE INTEGER DEFAULT 0
       )
     """
 
@@ -293,7 +303,7 @@ class ThreadTable(context: Context, databaseHelper: SignalDatabase) : DatabaseTa
   }
 
   private fun allowedToUnarchive(threadId: Long): Boolean {
-    if (!SignalStore.settings.shouldKeepMutedChatsArchived()) {
+    if (!SignalStore.settings.keepMutedChatsArchived) {
       return true
     }
 
@@ -351,7 +361,7 @@ class ThreadTable(context: Context, databaseHelper: SignalDatabase) : DatabaseTa
       return
     }
 
-    val syncThreadTrimDeletes = SignalStore.settings.shouldSyncThreadTrimDeletes()
+    val syncThreadTrimDeletes = SignalStore.settings.syncThreadTrimDeletes
     val threadTrimsToSync = mutableListOf<ThreadDeleteSyncInfo>()
 
     readableDatabase
@@ -365,7 +375,7 @@ class ThreadTable(context: Context, databaseHelper: SignalDatabase) : DatabaseTa
             syncThreadTrimDeletes = syncThreadTrimDeletes,
             length = length,
             trimBeforeDate = trimBeforeDate
-          )?.also {
+          ).syncInfo?.also {
             threadTrimsToSync += it
           }
         }
@@ -400,10 +410,13 @@ class ThreadTable(context: Context, databaseHelper: SignalDatabase) : DatabaseTa
       return
     }
 
-    var threadTrimToSync: ThreadDeleteSyncInfo? = null
-    writableDatabase.withinTransaction {
-      threadTrimToSync = trimThreadInternal(threadId, syncThreadTrimDeletes, length, trimBeforeDate, inclusive)
-      messages.deleteAbandonedMessages(threadId)
+    val trimResult = trimThreadInternal(threadId, syncThreadTrimDeletes, length, trimBeforeDate, inclusive)
+
+    if (trimResult.deletedCount == 0) {
+      return
+    }
+
+    if (messages.deleteAbandonedMessages(threadId) > 0) {
       attachments.trimAllAbandonedAttachments()
       groupReceipts.deleteAbandonedRows()
       mentions.deleteAbandonedMentions()
@@ -411,13 +424,52 @@ class ThreadTable(context: Context, databaseHelper: SignalDatabase) : DatabaseTa
 
     DeleteAbandonedAttachmentsJob.enqueue()
 
+    val threadTrimToSync = trimResult.syncInfo
     if (syncThreadTrimDeletes && threadTrimToSync != null) {
-      MultiDeviceDeleteSyncJob.enqueueThreadDeletes(listOf(threadTrimToSync!!), isFullDelete = false)
+      MultiDeviceDeleteSyncJob.enqueueThreadDeletes(listOf(threadTrimToSync), isFullDelete = false)
     }
 
     AppDependencies.databaseObserver.notifyAttachmentDeletedObservers()
     notifyStickerPackListeners()
     OptimizeMessageSearchIndexJob.enqueue()
+  }
+
+  /**
+   * Marks messages in [threadId] received before [beforeDateReceived] as pending deletion. The watermark only moves forward.
+   */
+  fun setPendingMessageDelete(threadId: Long, beforeDateReceived: Long) {
+    writableDatabase
+      .update(TABLE_NAME)
+      .values(PENDING_MESSAGE_DELETE_BEFORE to beforeDateReceived)
+      .where("$ID = ? AND $PENDING_MESSAGE_DELETE_BEFORE < ?", threadId, beforeDateReceived)
+      .run()
+  }
+
+  fun getPendingMessageDelete(threadId: Long): Long {
+    return readableDatabase
+      .select(PENDING_MESSAGE_DELETE_BEFORE)
+      .from(TABLE_NAME)
+      .where("$ID = ?", threadId)
+      .run()
+      .readToSingleLong(0)
+  }
+
+  /** Clears the watermark only if it still equals [expected], so a newer pending delete is never lost. */
+  fun clearPendingMessageDelete(threadId: Long, expected: Long): Boolean {
+    return writableDatabase
+      .update(TABLE_NAME)
+      .values(PENDING_MESSAGE_DELETE_BEFORE to 0)
+      .where("$ID = ? AND $PENDING_MESSAGE_DELETE_BEFORE = ?", threadId, expected)
+      .run() > 0
+  }
+
+  fun getThreadIdsWithPendingMessageDeletes(): List<Long> {
+    return readableDatabase
+      .select(ID)
+      .from(TABLE_NAME)
+      .where("$PENDING_MESSAGE_DELETE_BEFORE > 0")
+      .run()
+      .readToList { it.requireLong(ID) }
   }
 
   private fun trimThreadInternal(
@@ -426,9 +478,9 @@ class ThreadTable(context: Context, databaseHelper: SignalDatabase) : DatabaseTa
     length: Int,
     trimBeforeDate: Long,
     inclusive: Boolean = false
-  ): ThreadDeleteSyncInfo? {
+  ): TrimResult {
     if (length == NO_TRIM_MESSAGE_COUNT_SET && trimBeforeDate == NO_TRIM_BEFORE_DATE_SET) {
-      return null
+      return TrimResult.NONE
     }
 
     val finalTrimBeforeDate = if (length != NO_TRIM_MESSAGE_COUNT_SET && length > 0) {
@@ -469,17 +521,19 @@ class ThreadTable(context: Context, databaseHelper: SignalDatabase) : DatabaseTa
         notifyConversationListeners(threadId)
         SignalDatabase.calls.updateCallEventDeletionTimestamps()
 
-        return if (syncThreadTrimDeletes && (threadDeleted || addressableMessages.isNotEmpty())) {
+        val syncInfo = if (syncThreadTrimDeletes && (threadDeleted || addressableMessages.isNotEmpty())) {
           ThreadDeleteSyncInfo(threadId, addressableMessages, nonExpiringAddressableMessages)
         } else {
           null
         }
+
+        return TrimResult(deletes, syncInfo)
       } else {
         Log.i(TAG, "Trimming deleted no messages thread: $threadId")
       }
     }
 
-    return null
+    return TrimResult.NONE
   }
 
   fun setAllThreadsRead(): List<MarkedMessageInfo> {
@@ -673,6 +727,50 @@ class ThreadTable(context: Context, databaseHelper: SignalDatabase) : DatabaseTa
       }
 
     return allCount + forcedUnreadCount
+  }
+
+  /**
+   * Gets eligible threads that could quality for unread reminders (opted in, has unread messages, elapsed time).
+   */
+  fun getMutedThreadIds(reminderThreshold: Long, now: Long = System.currentTimeMillis()): List<Long> {
+    val unreadReminderClause = if (SignalStore.settings.unreadReminderEnabled) {
+      "${RecipientTable.TABLE_NAME}.${RecipientTable.UNREAD_REMINDER} != ${RecipientTable.NotificationSetting.DO_NOT_NOTIFY.id}"
+    } else {
+      "${RecipientTable.TABLE_NAME}.${RecipientTable.UNREAD_REMINDER} = ${RecipientTable.NotificationSetting.ALWAYS_NOTIFY.id}"
+    }
+
+    return readableDatabase
+      .select("$TABLE_NAME.$ID")
+      .from("$TABLE_NAME INNER JOIN ${RecipientTable.TABLE_NAME} ON $TABLE_NAME.$RECIPIENT_ID = ${RecipientTable.TABLE_NAME}.${RecipientTable.ID}")
+      .where(
+        """
+          $ACTIVE = 1 AND
+          $ARCHIVED = 0 AND
+          $UNREAD_COUNT > 0 AND
+          $LAST_UNREAD_REMINDER < ${now - reminderThreshold} AND
+          ${RecipientTable.MUTE_UNTIL} >= $now AND
+          $unreadReminderClause
+        """.trimIndent()
+      )
+      .run()
+      .readToList { it.requireLong(ID) }
+  }
+
+  fun getUnreadReminderTime(threadId: Long): Long {
+    return readableDatabase
+      .select(LAST_UNREAD_REMINDER)
+      .from(TABLE_NAME)
+      .where("$ID = ?", threadId)
+      .run()
+      .readToSingleLong(0)
+  }
+
+  fun setUnreadReminderTime(threadId: Long, timestamp: Long) {
+    writableDatabase
+      .update(TABLE_NAME)
+      .values(LAST_UNREAD_REMINDER to timestamp)
+      .where("$ID = ?", threadId)
+      .run()
   }
 
   /**
@@ -982,6 +1080,10 @@ class ThreadTable(context: Context, databaseHelper: SignalDatabase) : DatabaseTa
     var recipientIds: List<RecipientId> = emptyList()
 
     writableDatabase.withinTransaction { db ->
+      if (archive && getPinnedThreadIds().any { it in threadIds }) {
+        recipients.markNeedsSync(Recipient.self().id)
+      }
+
       for (threadId in threadIds) {
         val values = ContentValues().apply {
           if (archive) {
@@ -1363,7 +1465,9 @@ class ThreadTable(context: Context, databaseHelper: SignalDatabase) : DatabaseTa
     // Phase 3: Final lightweight transaction (deactivate threads, clear drafts, update cache)
     val queries: List<SqlUtil.Query> = SqlUtil.buildCollectionQuery(ID, selectedConversations)
     Log.d(TAG, "[deleteConversations] Deactivating threads and cleaning up")
-    writableDatabase.withinTransaction { db ->
+    val unpinnedThreads = writableDatabase.withinTransaction { db ->
+      val unpinned = getPinnedThreadIds().any { it in selectedConversations }
+
       for (query in queries) {
         db.deactivateThread(query)
       }
@@ -1375,10 +1479,20 @@ class ThreadTable(context: Context, databaseHelper: SignalDatabase) : DatabaseTa
           threadIdCache.remove(recipientId)
         }
       }
+
+      unpinned
+    }
+
+    if (unpinnedThreads) {
+      recipients.markNeedsSync(Recipient.self().id)
+      StorageSyncHelper.scheduleSyncForDataChange()
     }
 
     Log.d(TAG, "[deleteConversations] Enqueue jobs and notify listeners")
     DeleteAbandonedAttachmentsJob.enqueue()
+    writableDatabase.runPostSuccessfulTransaction(UNBLOCK_SEND_JOBS_DEDUPE_KEY) {
+      SignalExecutors.BOUNDED.execute { RateLimitUtil.unblockSendJobsForDeletedMessages() }
+    }
 
     if (syncThreadDeletes) {
       MultiDeviceDeleteSyncJob.enqueueThreadDeletes(addressableMessages, isFullDelete = true)
@@ -1402,7 +1516,8 @@ class ThreadTable(context: Context, databaseHelper: SignalDatabase) : DatabaseTa
 
   @SuppressLint("DiscouragedApi")
   fun deleteAllConversations() {
-    writableDatabase.withinTransaction { db ->
+    val unpinnedThreads = writableDatabase.withinTransaction { db ->
+      val unpinned = getPinnedThreadIds().isNotEmpty()
       messageLog.deleteAll()
       messages.deleteAllThreads()
       drafts.clearAllDrafts()
@@ -1411,6 +1526,12 @@ class ThreadTable(context: Context, databaseHelper: SignalDatabase) : DatabaseTa
       synchronized(threadIdCache) {
         threadIdCache.clear()
       }
+      unpinned
+    }
+
+    if (unpinnedThreads) {
+      recipients.markNeedsSync(Recipient.self().id)
+      StorageSyncHelper.scheduleSyncForDataChange()
     }
 
     AppDependencies.jobManager.add(GroupDeletedBackfillWorkerJob())
@@ -1640,7 +1761,13 @@ class ThreadTable(context: Context, databaseHelper: SignalDatabase) : DatabaseTa
           }
         } else if (pinned.groupMasterKey != null) {
           try {
-            Recipient.externalGroupExact(GroupId.v2(GroupMasterKey(pinned.groupMasterKey!!.toByteArray())))
+            val groupId = GroupId.v2(GroupMasterKey(pinned.groupMasterKey!!.toByteArray()))
+            if (groups.groupExists(groupId)) {
+              Recipient.externalGroupExact(groupId)
+            } else {
+              Log.w(TAG, "Pinned group $groupId has no local group entry. Not pinning it.")
+              null
+            }
           } catch (e: InvalidInputException) {
             Log.w(TAG, "Failed to parse pinned groupV2 master key!", e)
             null
@@ -1715,6 +1842,36 @@ class ThreadTable(context: Context, databaseHelper: SignalDatabase) : DatabaseTa
     update(threadId, unarchive)
   }
 
+  /**
+   * Finds the threads whose snippet extras point at [recipientId] as the author, deleter, or the one who added us to the group. Extras that
+   * mention the id anywhere else are cleared.
+   *
+   * @return The threads whose snippets need to be rebuilt.
+   */
+  fun scrubSnippetsReferencing(recipientId: RecipientId): Set<Long> {
+    val serialized = recipientId.serialize()
+
+    val threads: List<Pair<Long, Extra?>> = readableDatabase
+      .select(ID, SNIPPET_EXTRAS)
+      .from(TABLE_NAME)
+      .where("instr($SNIPPET_EXTRAS, ?) > 0", "\"$serialized\"")
+      .run()
+      .readToList { cursor -> cursor.requireLong(ID) to parseSnippetExtras(cursor.requireString(SNIPPET_EXTRAS)) }
+
+    for ((threadId, extra) in threads) {
+      if (extra == null || serialized !in setOf(extra.getIndividualRecipientId(), extra.deletedBy, extra.groupAddedBy)) {
+        Log.w(TAG, "Thread $threadId references the recipient in a snippet field we don't scrub. Clearing the snippet extras.")
+        writableDatabase
+          .update(TABLE_NAME)
+          .values(SNIPPET_EXTRAS to null)
+          .where("$ID = ?", threadId)
+          .run()
+      }
+    }
+
+    return threads.map { it.first }.toSet()
+  }
+
   fun update(threadId: Long, unarchive: Boolean, syncThreadDelete: Boolean = true): Boolean {
     return update(
       threadId = threadId,
@@ -1787,13 +1944,14 @@ class ThreadTable(context: Context, databaseHelper: SignalDatabase) : DatabaseTa
 
       val isPinned by lazy { getPinnedThreadIds().contains(threadId) }
       val shouldDelete by lazy { allowDeletion && !isPinned && !messages.containsStories(threadId) }
+      val clearSnippetWhenEmpty by lazy { isPinned || allowDeletion }
 
       if (!meaningfulMessages) {
         if (shouldDelete) {
           Log.d(TAG, "Deleting thread $threadId because it has no meaningful messages.")
           deleteConversation(threadId, syncThreadDelete = syncThreadDelete)
           return@withinTransaction true
-        } else if (!isPinned) {
+        } else if (!clearSnippetWhenEmpty) {
           return@withinTransaction false
         }
       }
@@ -1813,7 +1971,8 @@ class ThreadTable(context: Context, databaseHelper: SignalDatabase) : DatabaseTa
         Log.w(TAG, "Failed to get a conversation snippet for thread $threadId")
         if (shouldDelete) {
           deleteConversation(threadId)
-        } else if (isPinned) {
+        } else if (clearSnippetWhenEmpty) {
+          Log.d(TAG, "Clearing snippet for thread $threadId because it has no meaningful messages but cannot be deleted.")
           updateThread(
             threadId = threadId,
             messageId = 0,
@@ -1834,7 +1993,7 @@ class ThreadTable(context: Context, databaseHelper: SignalDatabase) : DatabaseTa
             messageExtras = null
           )
         }
-        return@withinTransaction true
+        return@withinTransaction shouldDelete
       }
 
       if (hasMoreRecentDraft(threadId, record.timestamp)) {
@@ -2098,6 +2257,16 @@ class ThreadTable(context: Context, databaseHelper: SignalDatabase) : DatabaseTa
       .readToSingleLong()
   }
 
+  /**
+   * Hides a thread without touching its messages, which stay behind until something deletes them.
+   */
+  fun deactivateThread(threadId: Long) {
+    writableDatabase.withinTransaction { db ->
+      db.deactivateThread(SqlUtil.Query("$ID = ?", SqlUtil.buildArgs(threadId)))
+      drafts.clearDrafts(threadId)
+    }
+  }
+
   private fun SQLiteDatabase.deactivateThreads() {
     deactivateThread(query = null)
   }
@@ -2159,6 +2328,15 @@ class ThreadTable(context: Context, databaseHelper: SignalDatabase) : DatabaseTa
     }
   }
 
+  private fun findSelfPendingInvite(groupRecipientId: RecipientId): DecryptedPendingMember? {
+    val group = groups.getGroup(groupRecipientId).orElse(null)
+    if (group == null || !group.hasV2GroupProperties) {
+      return null
+    }
+
+    return DecryptedGroupUtil.findPendingByServiceIds(group.requireV2GroupProperties().decryptedGroup.pendingMembers, SignalStore.account.getServiceIds()).orElse(null)
+  }
+
   private fun getContentTypeFor(record: MessageRecord): String? {
     if (record.isMms) {
       val slideDeck = (record as MmsMessageRecord).slideDeck
@@ -2174,20 +2352,31 @@ class ThreadTable(context: Context, databaseHelper: SignalDatabase) : DatabaseTa
     val messageRequestAccepted = RecipientUtil.isMessageRequestAccepted(record.threadId, threadRecipient)
     val isHidden = threadRecipient?.isHidden ?: false
     val authorId = record.fromRecipient.id
+    val isBlockedGroup = threadRecipient?.isGroup == true && threadRecipient.isBlocked
+    val isSelfGroupLeave = record.isOutgoing && MessageTypes.isGroupV2LeaveOnly(record.type)
 
-    if (!messageRequestAccepted && threadRecipient != null) {
+    if (!messageRequestAccepted && threadRecipient != null && !isBlockedGroup && !isSelfGroupLeave) {
       if (threadRecipient.isPushGroup) {
         if (threadRecipient.isPushV2Group) {
           val inviteAddState = record.gv2AddInviteState
+          val selfPendingInvite by lazy { findSelfPendingInvite(threadRecipient.id) }
+
           if (inviteAddState != null) {
-            val from = RecipientId.from(inviteAddState.addedOrInvitedBy)
-            return if (inviteAddState.isInvited) {
+            val from = RecipientIds.from(inviteAddState.addedOrInvitedBy)
+            return if (inviteAddState.isInvited || selfPendingInvite != null) {
               Log.i(TAG, "GV2 invite message request from $from")
               Extra.forGroupV2invite(from, authorId)
             } else {
               Log.i(TAG, "GV2 message request from $from")
               Extra.forGroupMessageRequest(from, authorId)
             }
+          }
+
+          val invitedBy = selfPendingInvite?.let { ACI.parseOrNull(it.addedByAci) }
+          if (invitedBy != null) {
+            val from = RecipientIds.from(invitedBy)
+            Log.i(TAG, "GV2 invite message request from $from, attributed from group state")
+            return Extra.forGroupV2invite(from, authorId)
           }
 
           Log.w(TAG, "Falling back to unknown message request state for GV2 message")
@@ -2336,6 +2525,10 @@ class ThreadTable(context: Context, databaseHelper: SignalDatabase) : DatabaseTa
   }
 
   private fun ChatFolderRecord.toQuery(): String {
+    return ChatFolderQuery.from(this).toQuery()
+  }
+
+  private fun ChatFolderQuery.toQuery(): String {
     if (this.id == -1L || this.folderType == ChatFolderRecord.FolderType.ALL) {
       return ""
     }
@@ -2413,10 +2606,10 @@ class ThreadTable(context: Context, databaseHelper: SignalDatabase) : DatabaseTa
           )
         } ?: Recipient.live(recipientId).get()
       } else {
-        RecipientCreator.forIndividual(context, recipientSettings)
+        RecipientCreator.forIndividual(recipientSettings)
       }
 
-      val hasReadReceipt = TextSecurePreferences.isReadReceiptsEnabled(context) && cursor.requireBoolean(HAS_READ_RECEIPT)
+      val hasReadReceipt = SignalStore.settings.isReadReceiptsEnabled && cursor.requireBoolean(HAS_READ_RECEIPT)
       val extraString = cursor.getString(cursor.getColumnIndexOrThrow(SNIPPET_EXTRAS))
       val messageExtraBytes = cursor.getBlob(cursor.getColumnIndexOrThrow(SNIPPET_MESSAGE_EXTRAS))
       val messageExtras = if (messageExtraBytes != null) MessageExtras.ADAPTER.decode(messageExtraBytes) else null
@@ -2617,6 +2810,12 @@ class ThreadTable(context: Context, databaseHelper: SignalDatabase) : DatabaseTa
   )
 
   data class ThreadDeleteSyncInfo(val threadId: Long, val addressableMessages: Set<MessageRecord>, val nonExpiringAddressableMessages: Set<MessageRecord>)
+
+  private data class TrimResult(val deletedCount: Int, val syncInfo: ThreadDeleteSyncInfo?) {
+    companion object {
+      val NONE = TrimResult(0, null)
+    }
+  }
 
   data class RecipientIdAndRead(
     val recipientId: RecipientId,

@@ -5,32 +5,51 @@
 
 package org.thoughtcrime.securesms.main
 
-import androidx.compose.runtime.snapshots.SnapshotStateList
+import org.signal.core.models.recipients.RecipientId
+import org.signal.core.ui.compose.split.ListDetailBackStack
+import org.signal.core.ui.compose.split.ListNavKey
+import org.signal.core.ui.compose.split.detailLocation
+import org.signal.core.ui.compose.split.listLocation
+import org.thoughtcrime.securesms.calls.log.CallLogRow
 
-interface MainDetailBackStack {
-  val entries: SnapshotStateList<MainNavigationDetailLocation>
+/**
+ * The list currently being displayed.
+ */
+val ListDetailBackStack.listLocation: MainListRoute
+  get() = listLocation<MainListRoute>()
 
-  val isEmpty: Boolean
-    get() = entries.singleOrNull() is MainNavigationDetailLocation.Empty
+/**
+ * The detail content displayed above the current list, or null when the list is showing on its own.
+ */
+val ListDetailBackStack.detailLocation: MainDetailRoute?
+  get() = detailLocation<MainDetailRoute>()
 
-  fun push(location: MainNavigationDetailLocation)
-
-  /**
-   * Pops the top entry off the stack. Returns true if something was popped, false if the stack is already at its root.
-   */
-  fun pop(): Boolean {
-    if (entries.size <= 1) return false
-    entries.removeAt(entries.lastIndex)
-    return true
+/**
+ * The recipient that keys the displayed detail stack: the top-most conversation, or the bottom-most detail
+ * entry that has a recipient when no conversation is open. Screens stacked above it, such as another
+ * recipient's settings, belong to that stack rather than starting their own.
+ */
+val ListDetailBackStack.activeRecipientId: RecipientId?
+  get() {
+    return activeConversation?.conversationArgs?.recipientId
+      ?: takeLastWhile { it !is ListNavKey }.firstNotNullOfOrNull { (it as? MainDetailRoute.Chats)?.controllerKey }
   }
 
-  /**
-   * Resets the stack to its base empty state.
-   */
-  fun reset() {
-    entries.removeAll { it !is MainNavigationDetailLocation.Empty }
-    if (entries.isEmpty()) {
-      entries.add(MainNavigationDetailLocation.Empty)
+/**
+ * The chat displayed by the detail stack: the top-most conversation, beneath any sub-screens stacked above it, or
+ * null when the detail stack shows no chat.
+ */
+val ListDetailBackStack.activeConversation: MainDetailRoute.Conversation?
+  get() = takeLastWhile { it !is ListNavKey }.lastOrNull { it is MainDetailRoute.Conversation } as? MainDetailRoute.Conversation
+
+/**
+ * The call whose content is displayed by the topmost entry that has one.
+ */
+val ListDetailBackStack.activeCallId: CallLogRow.Id?
+  get() = asReversed().firstNotNullOfOrNull {
+    when (it) {
+      is MainDetailRoute.Calls -> it.controllerKey
+      is MainDetailRoute.CallLinkDetails -> it.controllerKey
+      else -> null
     }
   }
-}

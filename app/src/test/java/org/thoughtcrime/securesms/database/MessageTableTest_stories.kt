@@ -17,15 +17,16 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import org.signal.core.models.recipients.RecipientId
 import org.thoughtcrime.securesms.database.model.DistributionListId
 import org.thoughtcrime.securesms.database.model.MmsMessageRecord
 import org.thoughtcrime.securesms.database.model.ParentStoryId
 import org.thoughtcrime.securesms.database.model.StoryType
 import org.thoughtcrime.securesms.mms.IncomingMessage
 import org.thoughtcrime.securesms.mms.OutgoingMessage
+import org.thoughtcrime.securesms.mms.QuoteMissingState
 import org.thoughtcrime.securesms.mms.QuoteModel
 import org.thoughtcrime.securesms.recipients.Recipient
-import org.thoughtcrime.securesms.recipients.RecipientId
 import org.thoughtcrime.securesms.testutil.RecipientTestRule
 import java.util.Optional
 import java.util.concurrent.TimeUnit
@@ -146,6 +147,105 @@ class MessageTableTest_stories {
     val resultOrderedIds = result.map { it.messageId }
 
     assertEquals(unviewedIds.reversed() + interspersedIds.reversed(), resultOrderedIds)
+  }
+
+  @Test
+  fun givenInterleavedMediaAndTextOutgoingStories_whenIGetAllOutgoingStories_thenIExpectChronologicalOrder() {
+    // GIVEN
+    insertOutgoingStory(recipient = myStory, sentTimeMillis = 100L, storyType = StoryType.TEXT_STORY_WITH_REPLIES)
+    insertOutgoingStory(recipient = myStory, sentTimeMillis = 200L, storyType = StoryType.STORY_WITH_REPLIES)
+
+    // WHEN
+    val result = mms.getAllOutgoingStories(false, -1).use { reader -> reader.map { it.dateSent } }
+
+    // THEN
+    assertEquals(listOf(100L, 200L), result)
+  }
+
+  @Test
+  fun givenInterleavedMediaAndTextOutgoingStories_whenIGetAllOutgoingStoriesReversed_thenIExpectReverseChronologicalOrder() {
+    // GIVEN
+    insertOutgoingStory(recipient = myStory, sentTimeMillis = 200L, storyType = StoryType.STORY_WITH_REPLIES)
+    insertOutgoingStory(recipient = myStory, sentTimeMillis = 100L, storyType = StoryType.TEXT_STORY_WITH_REPLIES)
+
+    // WHEN
+    val result = mms.getAllOutgoingStories(true, -1).use { reader -> reader.map { it.dateSent } }
+
+    // THEN
+    assertEquals(listOf(200L, 100L), result)
+  }
+
+  @Test
+  fun givenMoreOutgoingStoriesThanTheLimit_whenIGetAllOutgoingStories_thenIExpectTheOldestBySendTime() {
+    // GIVEN
+    insertOutgoingStory(recipient = myStory, sentTimeMillis = 300L, storyType = StoryType.STORY_WITH_REPLIES)
+    insertOutgoingStory(recipient = myStory, sentTimeMillis = 200L, storyType = StoryType.TEXT_STORY_WITH_REPLIES)
+    insertOutgoingStory(recipient = myStory, sentTimeMillis = 100L, storyType = StoryType.STORY_WITH_REPLIES)
+
+    // WHEN
+    val result = mms.getAllOutgoingStories(false, 2).use { reader -> reader.map { it.dateSent } }
+
+    // THEN
+    assertEquals(listOf(100L, 200L), result)
+  }
+
+  @Test
+  fun givenMoreOutgoingStoriesThanTheLimit_whenIGetAllOutgoingStoriesReversed_thenIExpectTheNewestBySendTime() {
+    // GIVEN
+    insertOutgoingStory(recipient = myStory, sentTimeMillis = 300L, storyType = StoryType.STORY_WITH_REPLIES)
+    insertOutgoingStory(recipient = myStory, sentTimeMillis = 100L, storyType = StoryType.TEXT_STORY_WITH_REPLIES)
+    insertOutgoingStory(recipient = myStory, sentTimeMillis = 200L, storyType = StoryType.STORY_WITH_REPLIES)
+
+    // WHEN
+    val result = mms.getAllOutgoingStories(true, 2).use { reader -> reader.map { it.dateSent } }
+
+    // THEN
+    assertEquals(listOf(300L, 200L), result)
+  }
+
+  @Test
+  fun givenInterleavedMediaAndTextOutgoingGroupStories_whenIGetOutgoingStoriesTo_thenIExpectChronologicalOrder() {
+    // GIVEN
+    val group = recipients.createGroup(others[0])
+    val groupRecipient = Recipient.resolved(group.recipientId)
+    val threadId = SignalDatabase.threads.getOrCreateThreadIdFor(groupRecipient)
+
+    insertOutgoingStory(recipient = groupRecipient, sentTimeMillis = 100L, threadId = threadId, storyType = StoryType.TEXT_STORY_WITH_REPLIES)
+    insertOutgoingStory(recipient = groupRecipient, sentTimeMillis = 200L, threadId = threadId, storyType = StoryType.STORY_WITH_REPLIES)
+
+    // WHEN
+    val result = mms.getOutgoingStoriesTo(group.recipientId).use { reader -> reader.map { it.dateSent } }
+
+    // THEN
+    assertEquals(listOf(100L, 200L), result)
+  }
+
+  @Test
+  fun givenInterleavedMediaAndTextIncomingStories_whenIGetAllStoriesFor_thenIExpectChronologicalOrder() {
+    // GIVEN
+    val sender = others[0]
+    insertIncomingStory(from = sender, sentTimeMillis = 100L, storyType = StoryType.TEXT_STORY_WITH_REPLIES)
+    insertIncomingStory(from = sender, sentTimeMillis = 200L, storyType = StoryType.STORY_WITH_REPLIES)
+
+    // WHEN
+    val result = mms.getAllStoriesFor(sender, -1).use { reader -> reader.map { it.dateSent } }
+
+    // THEN
+    assertEquals(listOf(100L, 200L), result)
+  }
+
+  @Test
+  fun givenInterleavedMediaAndTextUnreadIncomingStories_whenIGetUnreadStories_thenIExpectChronologicalOrder() {
+    // GIVEN
+    val sender = others[0]
+    insertIncomingStory(from = sender, sentTimeMillis = 100L, storyType = StoryType.TEXT_STORY_WITH_REPLIES)
+    insertIncomingStory(from = sender, sentTimeMillis = 200L, storyType = StoryType.STORY_WITH_REPLIES)
+
+    // WHEN
+    val result = mms.getUnreadStories(sender, -1).use { reader -> reader.map { it.dateSent } }
+
+    // THEN
+    assertEquals(listOf(100L, 200L), result)
   }
 
   @Test
@@ -443,13 +543,14 @@ class MessageTableTest_stories {
   private fun insertOutgoingStory(
     recipient: Recipient,
     sentTimeMillis: Long,
-    threadId: Long = SignalDatabase.threads.getOrCreateThreadIdFor(recipient)
+    threadId: Long = SignalDatabase.threads.getOrCreateThreadIdFor(recipient),
+    storyType: StoryType = StoryType.STORY_WITH_REPLIES
   ): Long {
     val message = OutgoingMessage(
       recipient = recipient,
       body = "body",
       timestamp = sentTimeMillis,
-      storyType = StoryType.STORY_WITH_REPLIES,
+      storyType = storyType,
       isSecure = true
     )
     return recipients.insertOutgoingMessage(message, threadId)
@@ -474,7 +575,11 @@ class MessageTableTest_stories {
     return recipients.insertOutgoingMessage(message, threadId)
   }
 
-  private fun insertIncomingStory(from: RecipientId, sentTimeMillis: Long): Optional<MessageTable.InsertResult> {
+  private fun insertIncomingStory(
+    from: RecipientId,
+    sentTimeMillis: Long,
+    storyType: StoryType = StoryType.STORY_WITH_REPLIES
+  ): Optional<MessageTable.InsertResult> {
     return mms.insertMessageInbox(
       IncomingMessage(
         type = MessageType.NORMAL,
@@ -482,7 +587,7 @@ class MessageTableTest_stories {
         sentTimeMillis = sentTimeMillis,
         serverTimeMillis = sentTimeMillis,
         receivedTimeMillis = sentTimeMillis,
-        storyType = StoryType.STORY_WITH_REPLIES
+        storyType = storyType
       ),
       -1L
     )
@@ -511,7 +616,7 @@ class MessageTableTest_stories {
         serverTimeMillis = sentTimeMillis,
         receivedTimeMillis = sentTimeMillis,
         parentStoryId = ParentStoryId.DirectReply(parentStoryId),
-        quote = QuoteModel(parentStoryId, from, "original story text", false, null, null, QuoteModel.Type.NORMAL, null)
+        quote = QuoteModel(parentStoryId, from, "original story text", QuoteMissingState.None, null, null, QuoteModel.Type.NORMAL, null)
       ),
       threadId
     ).get().messageId

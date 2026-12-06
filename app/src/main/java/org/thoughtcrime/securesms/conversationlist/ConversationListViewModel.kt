@@ -16,10 +16,13 @@ import io.reactivex.rxjava3.kotlin.addTo
 import io.reactivex.rxjava3.kotlin.combineLatest
 import io.reactivex.rxjava3.schedulers.Schedulers
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.rx3.asFlowable
 import kotlinx.parcelize.Parcelize
+import org.signal.core.models.recipients.RecipientId
+import org.signal.core.util.logging.Log
 import org.signal.paging.PagedData
 import org.signal.paging.PagingConfig
 import org.signal.paging.ProxyPagingController
@@ -30,14 +33,15 @@ import org.thoughtcrime.securesms.conversationlist.chatfilter.ConversationFilter
 import org.thoughtcrime.securesms.conversationlist.model.Conversation
 import org.thoughtcrime.securesms.conversationlist.model.ConversationFilter
 import org.thoughtcrime.securesms.conversationlist.model.ConversationSet
+import org.thoughtcrime.securesms.database.ChatFolderQuery
 import org.thoughtcrime.securesms.database.RxDatabaseObserver
 import org.thoughtcrime.securesms.database.SignalDatabase
 import org.thoughtcrime.securesms.dependencies.AppDependencies
 import org.thoughtcrime.securesms.keyvalue.SignalStore
 import org.thoughtcrime.securesms.notifications.MarkReadReceiver
 import org.thoughtcrime.securesms.recipients.Recipient
-import org.thoughtcrime.securesms.recipients.RecipientId
 import org.thoughtcrime.securesms.storage.StorageSyncHelper
+import org.thoughtcrime.securesms.util.SignalTrace
 import org.thoughtcrime.securesms.util.rx.RxStore
 import org.whispersystems.signalservice.api.websocket.WebSocketConnectionState
 import java.util.concurrent.TimeUnit
@@ -48,12 +52,15 @@ sealed class ConversationListViewModel(
 ) : ViewModel() {
 
   companion object {
+    private val TAG = Log.tag(ConversationListViewModel::class.java)
     private const val STATE = "state"
 
     private var coldStart = true
   }
 
   private val disposables: CompositeDisposable = CompositeDisposable()
+
+  private val folderRefreshRequests = Channel<Unit>(capacity = Channel.CONFLATED)
 
   private var saveableState: SaveableState
     get() = savedStateHandle[STATE] ?: SaveableState()
@@ -69,6 +76,8 @@ sealed class ConversationListViewModel(
     .build()
 
   val conversationsState: Flowable<List<Conversation>> = store.mapDistinctForUi { it.conversations }
+  val currentConversations: List<Conversation>
+    get() = store.state.conversations
   val selectedState: Flowable<ConversationSet> = store.mapDistinctForUi { it.selectedConversations }
   val filterRequestState: Flowable<ConversationFilterRequest> = savedStateHandle.getStateFlow(STATE, SaveableState()).map { it.filterRequest }.asFlowable().observeOn(AndroidSchedulers.mainThread())
   val chatFolderState: Flowable<List<ChatFolderMappingModel>> = savedStateHandle.getStateFlow(STATE, SaveableState()).map { it.chatFolders }.asFlowable().observeOn(AndroidSchedulers.mainThread())
@@ -98,7 +107,7 @@ sealed class ConversationListViewModel(
       .subscribeOn(Schedulers.io())
       .filter { it.currentFolder.id != -1L }
       .map { it.filterRequest to it.currentFolder }
-      .distinctUntilChanged()
+      .distinctUntilChanged { (filterRequest, folder) -> filterRequest to ChatFolderQuery.from(folder) }
       .map { (filterRequest, folder) ->
         ConversationListDataSource.create(
           folder,
@@ -124,15 +133,28 @@ sealed class ConversationListViewModel(
       .subscribe { controller.onDataInvalidated() }
       .addTo(disposables)
 
+    viewModelScope.launch(Dispatchers.Default) {
+      for (request in folderRefreshRequests) {
+        try {
+          SignalTrace.beginSection("ConversationListViewModel#loadCurrentFolders")
+          loadCurrentFolders()
+        } catch (e: Exception) {
+          Log.w(TAG, "Failed to load current folders", e)
+        } finally {
+          SignalTrace.endSection()
+        }
+      }
+    }
+
     Flowable.merge(
       RxDatabaseObserver
         .conversationList
-        .debounce(250, TimeUnit.MILLISECONDS),
+        .publish { changes -> Flowable.merge(changes.take(1), changes.skip(1).debounce(250, TimeUnit.MILLISECONDS)) },
       RxDatabaseObserver
         .chatFolders
         .throttleLatest(500, TimeUnit.MILLISECONDS)
     )
-      .subscribe { loadCurrentFolders() }
+      .subscribe { folderRefreshRequests.trySend(Unit) }
       .addTo(disposables)
 
     val pinnedCount = RxDatabaseObserver
@@ -215,35 +237,40 @@ sealed class ConversationListViewModel(
   }
 
   private fun loadCurrentFolders() {
-    viewModelScope.launch(Dispatchers.Default) {
-      val folders = ChatFoldersRepository.getCurrentFolders()
+    val folders = ChatFoldersRepository.getCurrentFolders()
 
-      val unreadCountAndEmptyAndMutedStatus: Map<Long, Triple<Int, Boolean, Boolean>> = if (folders.size > 1) {
-        ChatFoldersRepository.getUnreadCountAndEmptyAndMutedStatusForFolders(folders)
-      } else {
-        emptyMap()
-      }
+    if (folders.size <= 1) {
+      setFolders(folders, emptyMap())
+      return
+    }
 
-      val selectedFolderId = if (currentFolder.id == -1L) {
-        folders.firstOrNull()?.id
-      } else {
-        currentFolder.id
-      }
-      val chatFolders = folders.map { folder ->
-        ChatFolderMappingModel(
-          chatFolder = folder,
-          unreadCount = unreadCountAndEmptyAndMutedStatus[folder.id]?.first ?: 0,
-          isEmpty = unreadCountAndEmptyAndMutedStatus[folder.id]?.second ?: false,
-          isMuted = unreadCountAndEmptyAndMutedStatus[folder.id]?.third ?: false,
-          isSelected = selectedFolderId == folder.id
-        )
-      }
+    if (currentFolder.id == -1L) {
+      setFolders(folders, emptyMap())
+    }
 
-      saveableState = saveableState.copy(
-        currentFolder = folders.find { folder -> folder.id == selectedFolderId } ?: ChatFolderRecord(),
-        chatFolders = chatFolders
+    setFolders(folders, ChatFoldersRepository.getUnreadCountAndEmptyAndMutedStatusForFolders(folders))
+  }
+
+  private fun setFolders(folders: List<ChatFolderRecord>, unreadCountAndEmptyAndMutedStatus: Map<Long, Triple<Int, Boolean, Boolean>>) {
+    val selectedFolderId = if (currentFolder.id == -1L) {
+      folders.firstOrNull()?.id
+    } else {
+      currentFolder.id
+    }
+    val chatFolders = folders.map { folder ->
+      ChatFolderMappingModel(
+        chatFolder = folder,
+        unreadCount = unreadCountAndEmptyAndMutedStatus[folder.id]?.first ?: 0,
+        isEmpty = unreadCountAndEmptyAndMutedStatus[folder.id]?.second ?: false,
+        isMuted = unreadCountAndEmptyAndMutedStatus[folder.id]?.third ?: false,
+        isSelected = selectedFolderId == folder.id
       )
     }
+
+    saveableState = saveableState.copy(
+      currentFolder = folders.find { folder -> folder.id == selectedFolderId } ?: ChatFolderRecord(),
+      chatFolders = chatFolders
+    )
   }
 
   private fun setSelection(newSelection: Collection<Conversation>) {

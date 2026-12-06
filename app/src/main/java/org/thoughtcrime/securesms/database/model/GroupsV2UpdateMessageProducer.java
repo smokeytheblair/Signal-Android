@@ -50,6 +50,7 @@ import org.signal.archive.proto.GroupV2MigrationUpdate;
 import org.signal.archive.proto.SelfInvitedOtherUserToGroupUpdate;
 import org.signal.archive.proto.SelfInvitedToGroupUpdate;
 import org.signal.core.models.ServiceId;
+import org.signal.core.models.recipients.RecipientId;
 import org.signal.core.ui.fonts.SignalSymbols.Glyph;
 import org.signal.core.util.BidiUtil;
 import org.signal.core.util.UuidUtil;
@@ -67,9 +68,9 @@ import org.signal.storageservice.storage.protos.groups.local.EnabledState;
 import org.thoughtcrime.securesms.R;
 import org.thoughtcrime.securesms.groups.GV2AccessLevelUtil;
 import org.thoughtcrime.securesms.recipients.Recipient;
-import org.thoughtcrime.securesms.recipients.RecipientId;
-import org.thoughtcrime.securesms.util.ExpirationUtil;
-import org.thoughtcrime.securesms.util.SpanUtil;
+import org.thoughtcrime.securesms.recipients.RecipientIds;
+import org.signal.core.ui.util.ExpirationUtil;
+import org.signal.core.ui.util.SpanUtil;
 import org.whispersystems.signalservice.api.groupsv2.DecryptedGroupUtil;
 import org.whispersystems.signalservice.api.push.ServiceIds;
 
@@ -242,9 +243,11 @@ final class GroupsV2UpdateMessageProducer {
       updates.add(updateDescription(context.getString(R.string.MessageRecord_the_group_was_terminated), Glyph.GROUP_X));
     } else {
       if (selfIds.matches(update.updaterAci)) {
-        updates.add(updateDescription(context.getString(R.string.MessageRecord_you_terminated_the_group), Glyph.GROUP_X));
+        int stringRes = update.deleteData ? R.string.MessageRecord_you_terminated_the_group_and_deleted_messages : R.string.MessageRecord_you_terminated_the_group;
+        updates.add(updateDescription(context.getString(stringRes), Glyph.GROUP_X));
       } else {
-        updates.add(updateDescription(R.string.MessageRecord_s_terminated_the_group, update.updaterAci, Glyph.GROUP_X));
+        int stringRes = update.deleteData ? R.string.MessageRecord_s_terminated_the_group_and_deleted_messages : R.string.MessageRecord_s_terminated_the_group;
+        updates.add(updateDescription(stringRes, update.updaterAci, Glyph.GROUP_X));
       }
     }
   }
@@ -699,11 +702,13 @@ final class GroupsV2UpdateMessageProducer {
         if (removedMemberIsYou) {
           updates.add(updateDescription(context.getString(R.string.MessageRecord_you_left_the_group), Glyph.LEAVE));
         } else {
-          updates.add(updateDescription(R.string.MessageRecord_you_removed_s, update.removedAci, Glyph.PERSON_MINUS));
+          int stringRes = update.deleteData ? R.string.MessageRecord_you_removed_s_and_deleted_their_messages : R.string.MessageRecord_you_removed_s;
+          updates.add(updateDescription(stringRes, update.removedAci, Glyph.PERSON_MINUS));
         }
       } else {
         if (removedMemberIsYou) {
-          updates.add(updateDescription(R.string.MessageRecord_s_removed_you_from_the_group, update.removerAci, Glyph.PERSON_MINUS));
+          int stringRes = update.deleteData ? R.string.MessageRecord_s_removed_you_and_deleted_your_messages : R.string.MessageRecord_s_removed_you_from_the_group;
+          updates.add(updateDescription(stringRes, update.removerAci, Glyph.PERSON_MINUS));
         } else {
           if (update.removerAci.equals(update.removedAci)) {
             updates.add(updateDescription(R.string.MessageRecord_s_left_the_group, update.removedAci, Glyph.LEAVE));
@@ -868,11 +873,13 @@ final class GroupsV2UpdateMessageProducer {
         if (removedMemberIsYou) {
           updates.add(updateDescription(context.getString(R.string.MessageRecord_you_left_the_group), Glyph.LEAVE));
         } else {
-          updates.add(updateDescription(R.string.MessageRecord_you_removed_s, member, Glyph.PERSON_MINUS));
+          int stringRes = change.deleteMembersDeleteData.contains(member) ? R.string.MessageRecord_you_removed_s_and_deleted_their_messages : R.string.MessageRecord_you_removed_s;
+          updates.add(updateDescription(stringRes, member, Glyph.PERSON_MINUS));
         }
       } else {
         if (removedMemberIsYou) {
-          updates.add(updateDescription(R.string.MessageRecord_s_removed_you_from_the_group, change.editorServiceIdBytes, Glyph.PERSON_MINUS));
+          int stringRes = change.deleteMembersDeleteData.contains(member) ? R.string.MessageRecord_s_removed_you_and_deleted_your_messages : R.string.MessageRecord_s_removed_you_from_the_group;
+          updates.add(updateDescription(stringRes, change.editorServiceIdBytes, Glyph.PERSON_MINUS));
         } else {
           if (member.equals(change.editorServiceIdBytes)) {
             updates.add(updateDescription(R.string.MessageRecord_s_left_the_group, member, Glyph.LEAVE));
@@ -1566,7 +1573,7 @@ final class GroupsV2UpdateMessageProducer {
                                               Glyph glyph)
   {
     ServiceId   serviceId   = ServiceId.parseOrUnknown(serviceId1Bytes);
-    RecipientId recipientId = RecipientId.from(serviceId);
+    RecipientId recipientId = RecipientIds.from(serviceId);
 
     return UpdateDescription.mentioning(
         Collections.singletonList(serviceId),
@@ -1587,8 +1594,8 @@ final class GroupsV2UpdateMessageProducer {
     ServiceId serviceId1 = ServiceId.parseOrUnknown(serviceId1Bytes);
     ServiceId serviceId2 = ServiceId.parseOrUnknown(serviceId2Bytes);
 
-    RecipientId recipientId1 = RecipientId.from(serviceId1);
-    RecipientId recipientId2 = RecipientId.from(serviceId2);
+    RecipientId recipientId1 = RecipientIds.from(serviceId1);
+    RecipientId recipientId2 = RecipientIds.from(serviceId2);
 
     return UpdateDescription.mentioning(
         Arrays.asList(serviceId1, serviceId2),
@@ -1608,7 +1615,7 @@ final class GroupsV2UpdateMessageProducer {
                                               Glyph glyph)
   {
     ServiceId   serviceId   = ServiceId.parseOrUnknown(serviceId1Bytes);
-    RecipientId recipientId = RecipientId.from(serviceId);
+    RecipientId recipientId = RecipientIds.from(serviceId);
 
     return UpdateDescription.mentioning(
         Collections.singletonList(serviceId),
@@ -1629,7 +1636,7 @@ final class GroupsV2UpdateMessageProducer {
                                               Glyph glyph)
   {
     ServiceId   serviceId   = ServiceId.parseOrUnknown(serviceId1Bytes);
-    RecipientId recipientId = RecipientId.from(serviceId);
+    RecipientId recipientId = RecipientIds.from(serviceId);
 
     return UpdateDescription.mentioning(
         Collections.singletonList(serviceId),

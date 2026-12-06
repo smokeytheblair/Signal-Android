@@ -22,13 +22,18 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.ActivityResultLauncher
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandHorizontally
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkHorizontally
 import androidx.compose.foundation.background
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.BoxWithConstraintsScope
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
@@ -36,29 +41,21 @@ import androidx.compose.foundation.layout.add
 import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.displayCutoutPadding
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.navigationBars
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Scaffold
 import androidx.compose.material3.adaptive.ExperimentalMaterial3AdaptiveApi
-import androidx.compose.material3.adaptive.layout.PaneAdaptedValue
-import androidx.compose.material3.adaptive.layout.PaneExpansionAnchor
-import androidx.compose.material3.adaptive.layout.ThreePaneScaffoldRole
-import androidx.compose.material3.adaptive.layout.rememberPaneExpansionState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
@@ -67,19 +64,12 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.fragment.app.DialogFragment
-import androidx.fragment.compose.AndroidFragment
-import androidx.fragment.compose.rememberFragmentState
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.createSavedStateHandle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
-import androidx.lifecycle.viewmodel.navigation3.rememberViewModelStoreNavEntryDecorator
-import androidx.navigation3.runtime.NavKey
-import androidx.navigation3.runtime.entryProvider
-import androidx.navigation3.runtime.rememberSaveableStateHolderNavEntryDecorator
-import androidx.navigation3.ui.NavDisplay
 import androidx.recyclerview.widget.RecyclerView
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import io.reactivex.rxjava3.subjects.PublishSubject
@@ -90,16 +80,28 @@ import kotlinx.coroutines.flow.distinctUntilChangedBy
 import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import org.signal.appsettings.twofactorverify.TwoFactorVerifyMethod
+import org.signal.core.models.recipients.RecipientId
 import org.signal.core.ui.BottomSheetUtil
+import org.signal.core.ui.NavigationType
 import org.signal.core.ui.compose.Snackbars
+import org.signal.core.ui.compose.navigationBarsCompat
+import org.signal.core.ui.compose.split.ListDetailEvents
+import org.signal.core.ui.compose.split.ListDetailNavDisplay
+import org.signal.core.ui.compose.split.ListDetailPaneLayout
+import org.signal.core.ui.compose.split.ListDetailPaneMetrics
+import org.signal.core.ui.compose.split.ListPaneChrome
+import org.signal.core.ui.compose.split.PaneAnchor
+import org.signal.core.ui.compose.split.rememberListDetailPaneLayout
+import org.signal.core.ui.compose.split.rememberListDetailPaneMetrics
+import org.signal.core.ui.compose.systemBarsCompat
 import org.signal.core.ui.compose.theme.SignalTheme
-import org.signal.core.ui.navigation.TransitionSpecs
 import org.signal.core.ui.permissions.Permissions
 import org.signal.core.ui.rememberIsSplitPane
+import org.signal.core.ui.viewModel
 import org.signal.core.util.AppForegroundObserver
 import org.signal.core.util.Util
 import org.signal.core.util.concurrent.LifecycleDisposable
-import org.signal.core.util.getParcelableCompat
 import org.signal.core.util.getSerializableCompat
 import org.signal.core.util.logging.Log
 import org.signal.donations.StripeApi
@@ -108,20 +110,20 @@ import org.thoughtcrime.securesms.backup.v2.ArchiveRestoreProgressState
 import org.thoughtcrime.securesms.backup.v2.ui.CouldNotCompleteBackupRestoreSheet
 import org.thoughtcrime.securesms.backup.v2.ui.verify.VerifyBackupKeyActivity
 import org.thoughtcrime.securesms.calls.YouAreAlreadyInACallSnackbar.show
-import org.thoughtcrime.securesms.calls.callsNavEntries
 import org.thoughtcrime.securesms.calls.log.CallLogFilter
 import org.thoughtcrime.securesms.calls.log.CallLogFragment
 import org.thoughtcrime.securesms.calls.new.NewCallActivity
 import org.thoughtcrime.securesms.calls.quality.CallQuality
 import org.thoughtcrime.securesms.calls.quality.CallQualityBottomSheetFragment
-import org.thoughtcrime.securesms.chats.ConversationTransitionState
-import org.thoughtcrime.securesms.chats.chatsNavEntries
 import org.thoughtcrime.securesms.components.DebugLogsPromptDialogFragment
 import org.thoughtcrime.securesms.components.PromptBatterySaverDialogFragment
 import org.thoughtcrime.securesms.components.compose.ConnectivityWarningBottomSheet
 import org.thoughtcrime.securesms.components.compose.DeviceSpecificNotificationBottomSheet
 import org.thoughtcrime.securesms.components.settings.app.AppSettingsActivity
 import org.thoughtcrime.securesms.components.settings.app.AppSettingsActivity.Companion.manageSubscriptions
+import org.thoughtcrime.securesms.components.settings.app.AppSettingsRepository
+import org.thoughtcrime.securesms.components.settings.app.account.signallogin.verify.SignalLoginVerifyActivity
+import org.thoughtcrime.securesms.components.settings.app.account.twofactor.verify.TwoFactorVerifyActivity
 import org.thoughtcrime.securesms.components.settings.app.notifications.manual.NotificationProfileSelectionFragment
 import org.thoughtcrime.securesms.components.settings.app.subscription.GooglePayComponent
 import org.thoughtcrime.securesms.components.settings.app.subscription.GooglePayRepository
@@ -133,8 +135,8 @@ import org.thoughtcrime.securesms.components.voice.VoiceNoteMediaController
 import org.thoughtcrime.securesms.components.voice.VoiceNoteMediaControllerOwner
 import org.thoughtcrime.securesms.conversation.ConversationIntents
 import org.thoughtcrime.securesms.conversation.NewConversationActivity
+import org.thoughtcrime.securesms.conversation.v2.ConversationFragment
 import org.thoughtcrime.securesms.conversation.v2.MotionEventRelay
-import org.thoughtcrime.securesms.conversationlist.ConversationListArchiveFragment
 import org.thoughtcrime.securesms.conversationlist.ConversationListFragment
 import org.thoughtcrime.securesms.conversationlist.RelinkDevicesReminderBottomSheetFragment
 import org.thoughtcrime.securesms.conversationlist.RestoreCompleteBottomSheetDialog
@@ -144,16 +146,17 @@ import org.thoughtcrime.securesms.devicetransfer.olddevice.OldDeviceExitActivity
 import org.thoughtcrime.securesms.groups.ui.creategroup.CreateGroupActivity
 import org.thoughtcrime.securesms.keyvalue.SignalStore
 import org.thoughtcrime.securesms.lock.v2.CreateSvrPinActivity
+import org.thoughtcrime.securesms.main.EmptyDetailScreen
 import org.thoughtcrime.securesms.main.MainBottomChrome
 import org.thoughtcrime.securesms.main.MainBottomChromeCallback
 import org.thoughtcrime.securesms.main.MainBottomChromeState
-import org.thoughtcrime.securesms.main.MainContentLayoutData
+import org.thoughtcrime.securesms.main.MainDetailRoute
+import org.thoughtcrime.securesms.main.MainListRoute
 import org.thoughtcrime.securesms.main.MainMegaphoneState
 import org.thoughtcrime.securesms.main.MainNavigationBar
-import org.thoughtcrime.securesms.main.MainNavigationDetailLocation
-import org.thoughtcrime.securesms.main.MainNavigationListLocation
+import org.thoughtcrime.securesms.main.MainNavigationEventSink
+import org.thoughtcrime.securesms.main.MainNavigationEvents
 import org.thoughtcrime.securesms.main.MainNavigationRail
-import org.thoughtcrime.securesms.main.MainNavigationRouter
 import org.thoughtcrime.securesms.main.MainNavigationViewModel
 import org.thoughtcrime.securesms.main.MainSnackbar
 import org.thoughtcrime.securesms.main.MainSnackbarHostKey
@@ -163,6 +166,7 @@ import org.thoughtcrime.securesms.main.MainToolbarMode
 import org.thoughtcrime.securesms.main.MainToolbarState
 import org.thoughtcrime.securesms.main.MainToolbarViewModel
 import org.thoughtcrime.securesms.main.Material3OnScrollHelperBinder
+import org.thoughtcrime.securesms.main.rememberDecoratedDetailEntries
 import org.thoughtcrime.securesms.mediasend.MediaSendLauncher
 import org.thoughtcrime.securesms.megaphone.Megaphone
 import org.thoughtcrime.securesms.megaphone.MegaphoneActionController
@@ -171,29 +175,22 @@ import org.thoughtcrime.securesms.net.DeviceTransferBlockingInterceptor
 import org.thoughtcrime.securesms.notifications.VitalsViewModel
 import org.thoughtcrime.securesms.notifications.profiles.NotificationProfile
 import org.thoughtcrime.securesms.notifications.profiles.NotificationProfiles
-import org.thoughtcrime.securesms.profiles.manage.UsernameEditFragment
+import org.thoughtcrime.securesms.profiles.manage.username.UsernameEditFragment
 import org.thoughtcrime.securesms.service.BackupMediaRestoreService
 import org.thoughtcrime.securesms.service.KeyCachingService
 import org.thoughtcrime.securesms.starred.StarredMessagesActivity
 import org.thoughtcrime.securesms.stories.Stories
-import org.thoughtcrime.securesms.stories.landing.StoriesLandingFragment
-import org.thoughtcrime.securesms.stories.storiesNavEntries
 import org.thoughtcrime.securesms.util.AppStartup
 import org.thoughtcrime.securesms.util.CachedInflater
 import org.thoughtcrime.securesms.util.CommunicationActions
 import org.thoughtcrime.securesms.util.DynamicNoActionBarTheme
 import org.thoughtcrime.securesms.util.Material3OnScrollHelper
+import org.thoughtcrime.securesms.util.SignalTrace
 import org.thoughtcrime.securesms.util.SplashScreenUtil
 import org.thoughtcrime.securesms.util.TopToastPopup
-import org.thoughtcrime.securesms.util.viewModel
-import org.thoughtcrime.securesms.window.AppPaneDragHandle
-import org.thoughtcrime.securesms.window.AppScaffold
-import org.thoughtcrime.securesms.window.AppScaffoldAnimationStateFactory
-import org.thoughtcrime.securesms.window.AppScaffoldNavigator
-import org.thoughtcrime.securesms.window.NavigationType
-import org.thoughtcrime.securesms.window.rememberThreePaneScaffoldNavigatorDelegate
 import org.whispersystems.signalservice.api.websocket.WebSocketConnectionState
 import kotlin.time.Duration.Companion.minutes
+import kotlin.time.Duration.Companion.seconds
 import org.signal.core.ui.R as CoreUiR
 
 class MainActivity :
@@ -202,16 +199,23 @@ class MainActivity :
   MainNavigator.NavigatorProvider,
   Material3OnScrollHelperBinder,
   ConversationListFragment.Callback,
-  MainNavigationRouter,
+  MainNavigationEventSink,
   CallLogFragment.Callback,
+  ConversationFragment.MediaEditorHandoffListener,
   GooglePayComponent {
 
   companion object {
     private val TAG = Log.tag(MainActivity::class)
 
     private const val KEY_STARTING_TAB = "STARTING_TAB"
-    private const val KEY_DETAIL_LOCATION = "DETAIL_LOCATION"
-    const val RESULT_CONFIG_CHANGED = Activity.RESULT_FIRST_USER + 901
+    private const val KEY_EXIT_DETAIL = "EXIT_DETAIL"
+    private const val FIRST_FRAME_HOLD_TRACE = "MainActivity#firstFrameHold"
+
+    /** Width the navigation rail occupies inside the list pane. */
+    private val RAIL_WIDTH = 80.dp
+
+    /** Longest [holdDrawingUntilCovered] waits for another activity to be launched. */
+    private val COVER_LAUNCH_TIMEOUT = 1.seconds
 
     @JvmStatic
     fun clearTop(context: Context): Intent {
@@ -220,13 +224,17 @@ class MainActivity :
     }
 
     @JvmStatic
-    fun clearTopAndOpenTab(context: Context, startingTab: MainNavigationListLocation): Intent {
+    fun clearTopAndOpenTab(context: Context, startingTab: MainListRoute): Intent {
       return clearTop(context).putExtra(KEY_STARTING_TAB, startingTab)
     }
 
+    /**
+     * Opens the main screen with the current tab's detail content dropped, leaving its list displayed.
+     * Used by screens that finish having invalidated whatever the detail pane was showing.
+     */
     @JvmStatic
-    fun clearTopAndOpenDetail(context: Context, location: MainNavigationDetailLocation): Intent {
-      return clearTop(context).putExtra(KEY_DETAIL_LOCATION, location)
+    fun clearTopAndExitDetail(context: Context): Intent {
+      return clearTop(context).putExtra(KEY_EXIT_DETAIL, true)
     }
   }
 
@@ -240,19 +248,15 @@ class MainActivity :
     get() = mediaController
 
   private val mainNavigationViewModel: MainNavigationViewModel by viewModel {
-    val startingTab = intent.extras?.getSerializableCompat(KEY_STARTING_TAB, MainNavigationListLocation::class.java)
-    MainNavigationViewModel(it.createSavedStateHandle(), startingTab ?: MainNavigationListLocation.CHATS)
+    val startingTab = if (isTrustedIntent(intent)) intent.extras?.getSerializableCompat(KEY_STARTING_TAB, MainListRoute::class.java) else null
+    MainNavigationViewModel(it.createSavedStateHandle(), startingTab ?: MainListRoute.Chats)
   }
 
   private val vitalsViewModel: VitalsViewModel by viewModel {
     VitalsViewModel(application)
   }
 
-  private val openSettings: ActivityResultLauncher<Intent> = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
-    if (result.resultCode == RESULT_CONFIG_CHANGED) {
-      recreate()
-    }
-  }
+  private val openSettings: ActivityResultLauncher<Intent> = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { }
 
   private val toolbarViewModel: MainToolbarViewModel by viewModels()
   private val toolbarCallback = ToolbarCallback()
@@ -260,11 +264,26 @@ class MainActivity :
   private val motionEventRelay: MotionEventRelay by viewModels()
 
   private var onFirstRender = false
+
+  /**
+   * True from creation or [onStop] until the next [onResume]. A conversation opened while this is set is shown without
+   * its enter animation, and the window holds off drawing until it opens (when newly created) or renders (otherwise).
+   */
+  private var hasBeenOffScreen = true
+
+  private var coverHold = CoverHold.NONE
+  private val coverLaunchTimeout = Runnable { coverHold = CoverHold.NONE }
   private var previousTopToastPopup: TopToastPopup? = null
 
   private val mainBottomChromeCallback = BottomChromeCallback()
   private val megaphoneActionController = MainMegaphoneActionController()
-  private val mainNavigationCallback = MainNavigationCallback()
+  private val mainNavigationCallback: (MainListRoute) -> Unit = { mainNavigationViewModel.onEvent(MainNavigationEvents.GoToTab(it)) }
+
+  private val appForegroundListener = object : AppForegroundObserver.Listener {
+    override fun onForeground() {
+      mainNavigationViewModel.onEvent(MainNavigationEvents.RequestNextMegaphone)
+    }
+  }
 
   override val googlePayRepository: GooglePayRepository by lazy { GooglePayRepository(this) }
   override val googlePayResultPublisher: Subject<GooglePayComponent.GooglePayResult> = PublishSubject.create()
@@ -281,16 +300,14 @@ class MainActivity :
       return
     }
 
+    SignalTrace.beginSection("MainActivity#onCreate")
+    SignalTrace.beginAsyncSection(FIRST_FRAME_HOLD_TRACE, hashCode())
     AppStartup.getInstance().onCriticalRenderEventStart()
 
     super.onCreate(savedInstanceState, ready)
     navigator = MainNavigator(this, mainNavigationViewModel)
 
-    AppForegroundObserver.addListener(object : AppForegroundObserver.Listener {
-      override fun onForeground() {
-        mainNavigationViewModel.getNextMegaphone()
-      }
-    })
+    AppForegroundObserver.addListener(appForegroundListener)
 
     UnreadPaymentsLiveData().observe(this) { unread ->
       toolbarViewModel.setHasUnreadPayments(unread.isPresent)
@@ -302,7 +319,7 @@ class MainActivity :
           mainNavigationViewModel.navigationEvents.collectLatest {
             when (it) {
               MainNavigationViewModel.NavigationEvent.STORY_CAMERA_FIRST -> {
-                mainBottomChromeCallback.onCameraClick(MainNavigationListLocation.STORIES)
+                mainBottomChromeCallback.onCameraClick(MainListRoute.Stories)
               }
             }
           }
@@ -382,27 +399,23 @@ class MainActivity :
 
     setContent {
       val mainToolbarState by toolbarViewModel.state.collectAsStateWithLifecycle()
-      val megaphone by mainNavigationViewModel.megaphone.collectAsStateWithLifecycle()
-      val mainNavigationState by mainNavigationViewModel.mainNavigationState.collectAsStateWithLifecycle()
+      val mainNavigationState by mainNavigationViewModel.mainNavigationBarState.collectAsStateWithLifecycle()
 
       LaunchedEffect(mainNavigationState.currentListLocation) {
         when (mainNavigationState.currentListLocation) {
-          MainNavigationListLocation.CHATS -> toolbarViewModel.presentToolbarForConversationListFragment()
-          MainNavigationListLocation.ARCHIVE -> toolbarViewModel.presentToolbarForConversationListArchiveFragment()
-          MainNavigationListLocation.CALLS -> toolbarViewModel.presentToolbarForCallLogFragment()
-          MainNavigationListLocation.STORIES -> toolbarViewModel.presentToolbarForStoriesLandingFragment()
+          MainListRoute.Chats -> toolbarViewModel.presentToolbarForConversationListFragment()
+          MainListRoute.Archive -> toolbarViewModel.presentToolbarForConversationListArchiveFragment()
+          MainListRoute.Calls -> toolbarViewModel.presentToolbarForCallLogFragment()
+          MainListRoute.Stories -> toolbarViewModel.presentToolbarForStoriesLanding()
         }
       }
 
       val isActionModeActive = mainToolbarState.mode == MainToolbarMode.ACTION_MODE
       val isSearchModeActive = mainToolbarState.mode == MainToolbarMode.SEARCH
-      val isNavigationRailVisible = mainToolbarState.mode != MainToolbarMode.SEARCH
-      val isNavigationBarVisible = mainToolbarState.mode == MainToolbarMode.FULL
-      val isBackHandlerEnabled = mainToolbarState.destination != MainNavigationListLocation.CHATS && !isActionModeActive && !isSearchModeActive
+      val isBackHandlerEnabled = mainToolbarState.destination != MainListRoute.Chats && !isActionModeActive && !isSearchModeActive
 
       BackHandler(enabled = isBackHandlerEnabled) {
-        mainNavigationViewModel.setFocusedPane(ThreePaneScaffoldRole.Secondary)
-        mainNavigationViewModel.goTo(MainNavigationListLocation.CHATS)
+        mainNavigationViewModel.onEvent(MainNavigationEvents.GoToList(MainListRoute.Chats))
       }
 
       BackHandler(enabled = isActionModeActive) {
@@ -420,315 +433,85 @@ class MainActivity :
         }
       }
 
-      val mainBottomChromeState = remember(mainToolbarState.destination, mainToolbarState.mode, megaphone) {
-        MainBottomChromeState(
-          destination = mainToolbarState.destination,
-          mainToolbarMode = mainToolbarState.mode,
-          megaphoneState = MainMegaphoneState(
-            megaphone = megaphone,
-            mainToolbarMode = mainToolbarState.mode
-          )
-        )
-      }
-
       val isSplitPane = LocalResources.current.rememberIsSplitPane()
-      val contentLayoutData = MainContentLayoutData.rememberContentLayoutData(mainToolbarState.mode)
+      val contentLayoutData = rememberListDetailPaneMetrics(listPaddingStart = mainToolbarState.mode.listPaddingStart)
 
       MainContainer {
-        val wrappedNavigator = rememberNavigator(isSplitPane, contentLayoutData, maxWidth)
-        val listPaneWidth = contentLayoutData.rememberDefaultPanePreferredWidth(maxWidth)
-        val navigationType = NavigationType.rememberNavigationType()
+        val detailLocation by mainNavigationViewModel.detailLocation.collectAsStateWithLifecycle()
+        val isConversationFullscreen = !isSplitPane && detailLocation is MainDetailRoute.Conversation
 
-        val anchors = remember(contentLayoutData, mainToolbarState, listPaneWidth, navigationType) {
-          val halfPartitionWidth = contentLayoutData.partitionWidth / 2
-
-          val detailOffset = when {
-            mainToolbarState.mode == MainToolbarMode.SEARCH -> 0.dp
-            navigationType == NavigationType.BAR -> 0.dp
-            else -> 80.dp
-          }
-
-          val detailOnlyAnchor = PaneExpansionAnchor.Offset.fromStart(detailOffset + contentLayoutData.listPaddingStart + halfPartitionWidth)
-          val detailAndListAnchor = PaneExpansionAnchor.Offset.fromStart(listPaneWidth + halfPartitionWidth)
-          val listOnlyAnchor = PaneExpansionAnchor.Offset.fromEnd(contentLayoutData.detailPaddingEnd - halfPartitionWidth)
-
-          listOf(detailOnlyAnchor, detailAndListAnchor, listOnlyAnchor)
+        val context = LocalContext.current
+        val isDarkTheme = isSystemInDarkTheme()
+        val navBarColor = when {
+          isSplitPane -> SignalTheme.colors.colorSurface1.toArgb()
+          isConversationFullscreen -> Color.Transparent.toArgb()
+          else -> ContextCompat.getColor(context, CoreUiR.color.signal_colorSurface2)
         }
 
-        val (detailOnlyAnchor, detailAndListAnchor, listOnlyAnchor) = anchors
+        LaunchedEffect(isDarkTheme, navBarColor) {
+          if (Build.VERSION.SDK_INT >= 26) {
+            enableEdgeToEdge(
+              navigationBarStyle = if (isDarkTheme) {
+                SystemBarStyle.dark(navBarColor)
+              } else {
+                SystemBarStyle.light(navBarColor, navBarColor)
+              }
+            )
+          } else {
+            enableEdgeToEdge()
+          }
+        }
 
-        val paneExpansionState = rememberPaneExpansionState(
-          key = wrappedNavigator.scaffoldValue.paneExpansionStateKey,
-          anchors = anchors,
-          initialAnchoredIndex = 1
+        val paneAnchor by mainNavigationViewModel.paneAnchor.collectAsStateWithLifecycle()
+        val hasDetailContent by mainNavigationViewModel.hasDetailContent.collectAsStateWithLifecycle()
+        val isHoldingEnter by mainNavigationViewModel.navigator.isHoldingEnter.collectAsStateWithLifecycle()
+
+        val tabEntries = rememberDecoratedDetailEntries(mainNavigationViewModel, isSplitPane)
+
+        val paneLayout = rememberMainPaneLayout(
+          contentLayoutData = contentLayoutData,
+          maxWidth = maxWidth,
+          toolbarMode = mainToolbarState.mode,
+          paneAnchor = paneAnchor
         )
 
-        val paneAnchorIndex = rememberSaveable(paneExpansionState.currentAnchor) {
-          anchors.indexOf(paneExpansionState.currentAnchor)
+        val listPaneChrome: ListPaneChrome = remember {
+          { content -> MainListPaneChrome(content = content) }
         }
 
-        LaunchedEffect(anchors) {
-          val index = when {
-            paneAnchorIndex < 0 -> 1
-            paneAnchorIndex > anchors.lastIndex -> anchors.lastIndex
-            else -> paneAnchorIndex
-          }
-
-          if (index in anchors.indices) {
-            val anchor = anchors[index]
-            paneExpansionState.animateTo(anchor)
-          }
+        val emptyDetailContent: @Composable () -> Unit = remember {
+          { EmptyDetailScreen() }
         }
 
-        val convoTransitionState = ConversationTransitionState.remember(isSplitPane)
-        val mutableInteractionSource = remember { MutableInteractionSource() }
-
-        LaunchedEffect(convoTransitionState) {
-          mainNavigationViewModel.setChatListSnapshotCaptureProvider { convoTransitionState.writeGraphicsLayerToBitmap() }
-        }
-
-        LaunchedEffect(isSplitPane) {
-          mainNavigationViewModel.onSplitPaneChanged(isSplitPane)
-        }
-
-        val scope = rememberCoroutineScope()
-
-        BackHandler(paneExpansionState.currentAnchor == detailOnlyAnchor) {
-          mainNavigationViewModel.goTo(MainNavigationDetailLocation.Empty)
-          scope.launch {
-            paneExpansionState.animateTo(listOnlyAnchor)
-          }
-        }
-
-        LaunchedEffect(paneExpansionState.currentAnchor, detailOnlyAnchor, listOnlyAnchor, detailAndListAnchor) {
-          val isFullScreenPane = when (paneExpansionState.currentAnchor) {
-            listOnlyAnchor, detailOnlyAnchor -> {
-              true
-            }
-
-            else -> {
-              false
-            }
-          }
-
-          mainNavigationViewModel.onPaneAnchorChanged(isFullScreenPane)
-        }
-
-        LaunchedEffect(paneExpansionState.currentAnchor) {
-          when (paneExpansionState.currentAnchor) {
-            listOnlyAnchor -> {
-              mainNavigationViewModel.setFocusedPane(ThreePaneScaffoldRole.Secondary)
-            }
-
-            detailOnlyAnchor -> {
-              mainNavigationViewModel.setFocusedPane(ThreePaneScaffoldRole.Primary)
-            }
-
-            else -> Unit
-          }
-        }
-
-        val paneFocusRequest by mainNavigationViewModel.paneFocusRequests.collectAsStateWithLifecycle(null)
-        LaunchedEffect(paneFocusRequest) {
-          if (paneFocusRequest == null) {
-            return@LaunchedEffect
-          }
-
-          if (paneFocusRequest == ThreePaneScaffoldRole.Secondary && paneExpansionState.currentAnchor == detailOnlyAnchor) {
-            paneExpansionState.animateTo(listOnlyAnchor)
-          }
-
-          if (paneFocusRequest == ThreePaneScaffoldRole.Primary && paneExpansionState.currentAnchor == listOnlyAnchor) {
-            paneExpansionState.animateTo(detailOnlyAnchor)
-          }
-        }
-
-        val noEnterTransitionFactory = remember {
-          AppScaffoldAnimationStateFactory(
-            enabledStates = AppScaffoldNavigator.NavigationState.entries.filterNot {
-              it == AppScaffoldNavigator.NavigationState.ENTER
-            }.toSet()
-          )
-        }
-
-        AppScaffold(
-          navigator = wrappedNavigator,
-          modifier = convoTransitionState.writeContentToGraphicsLayer(),
-          paneExpansionState = paneExpansionState,
+        Scaffold(
+          containerColor = Color.Transparent,
           contentWindowInsets = WindowInsets(),
           snackbarHost = {
-            if (wrappedNavigator.scaffoldValue.primary == PaneAdaptedValue.Expanded) {
+            // MainBottomChrome renders its own host over the list, but only in single pane, so this one
+            // has to cover both split pane and whatever fills the window in single pane.
+            if (isSplitPane || hasDetailContent) {
               MainSnackbar(
                 hostKey = SnackbarHostKey.Global,
                 onDismissed = mainBottomChromeCallback::onSnackbarDismissed,
-                modifier = Modifier.navigationBarsPadding()
+                modifier = Modifier.windowInsetsPadding(WindowInsets.navigationBarsCompat)
               )
             }
-          },
-          bottomNavContent = {
-            if (isNavigationBarVisible) {
-              Column(
-                modifier = Modifier
-                  .clip(contentLayoutData.navigationBarShape)
-                  .background(color = SignalTheme.colors.colorSurface2)
-              ) {
-                MainNavigationBar(
-                  state = mainNavigationState,
-                  onDestinationSelected = mainNavigationCallback
-                )
-
-                if (!LocalResources.current.rememberIsSplitPane()) {
-                  Spacer(Modifier.navigationBarsPadding())
-                }
-              }
-            }
-          },
-          navRailContent = {
-            if (isNavigationRailVisible) {
-              MainNavigationRail(
-                state = mainNavigationState,
-                mainFloatingActionButtonsCallback = mainBottomChromeCallback,
-                onDestinationSelected = mainNavigationCallback
-              )
-            }
-          },
-          secondaryContent = {
-            val listContainerColor = if (isSplitPane) {
-              SignalTheme.colors.colorSurface1
-            } else {
-              MaterialTheme.colorScheme.surface
-            }
-
-            Column(
-              modifier = Modifier
-                .padding(start = contentLayoutData.listPaddingStart)
-                .fillMaxSize()
-                .background(listContainerColor, contentLayoutData.shape)
-                .clip(contentLayoutData.shape)
-            ) {
-              MainToolbar(
-                state = mainToolbarState,
-                callback = toolbarCallback
-              )
-
-              Box(
-                modifier = Modifier.weight(1f)
-              ) {
-                when (val destination = mainNavigationState.currentListLocation) {
-                  MainNavigationListLocation.CHATS -> {
-                    val state = key(destination) { rememberFragmentState() }
-                    AndroidFragment(
-                      clazz = ConversationListFragment::class.java,
-                      fragmentState = state,
-                      modifier = Modifier.fillMaxSize()
-                    )
-                  }
-
-                  MainNavigationListLocation.ARCHIVE -> {
-                    val state = key(destination) { rememberFragmentState() }
-                    AndroidFragment(
-                      clazz = ConversationListArchiveFragment::class.java,
-                      fragmentState = state,
-                      modifier = Modifier.fillMaxSize()
-                    )
-                  }
-
-                  MainNavigationListLocation.CALLS -> {
-                    val state = key(destination) { rememberFragmentState() }
-                    AndroidFragment(
-                      clazz = CallLogFragment::class.java,
-                      fragmentState = state,
-                      modifier = Modifier.fillMaxSize()
-                    )
-                  }
-
-                  MainNavigationListLocation.STORIES -> {
-                    val state = key(destination) { rememberFragmentState() }
-                    AndroidFragment(
-                      clazz = StoriesLandingFragment::class.java,
-                      fragmentState = state,
-                      modifier = Modifier.fillMaxSize()
-                    )
-                  }
-                }
-
-                MainBottomChrome(
-                  state = mainBottomChromeState,
-                  callback = mainBottomChromeCallback,
-                  megaphoneActionController = megaphoneActionController,
-                  modifier = Modifier.align(Alignment.BottomCenter)
-                )
-              }
-            }
-          },
-          primaryContent = {
-            Box(
-              modifier = Modifier
-                .padding(end = contentLayoutData.detailPaddingEnd)
-                .clip(contentLayoutData.shape)
-                .background(color = MaterialTheme.colorScheme.surface)
-                .fillMaxSize()
-            ) {
-              when (mainNavigationState.currentListLocation) {
-                MainNavigationListLocation.CHATS, MainNavigationListLocation.ARCHIVE -> {
-                  NavDisplay<NavKey>(
-                    backStack = mainNavigationViewModel.chatsBackStackEntries,
-                    onBack = { mainNavigationViewModel.popChatsDetailLocation() },
-                    transitionSpec = { TransitionSpecs.HorizontalSlide.transitionSpec },
-                    popTransitionSpec = { TransitionSpecs.HorizontalSlide.popTransitionSpec },
-                    predictivePopTransitionSpec = { TransitionSpecs.HorizontalSlide.predictivePopTransitionSpec },
-                    entryProvider = entryProvider { chatsNavEntries(convoTransitionState) }
-                  )
-                }
-
-                MainNavigationListLocation.CALLS -> {
-                  NavDisplay<NavKey>(
-                    backStack = mainNavigationViewModel.callsBackStackEntries,
-                    onBack = { mainNavigationViewModel.popCallsDetailLocation() },
-                    transitionSpec = { TransitionSpecs.HorizontalSlide.transitionSpec },
-                    popTransitionSpec = { TransitionSpecs.HorizontalSlide.popTransitionSpec },
-                    predictivePopTransitionSpec = { TransitionSpecs.HorizontalSlide.predictivePopTransitionSpec },
-                    entryDecorators = listOf(
-                      rememberSaveableStateHolderNavEntryDecorator(),
-                      rememberViewModelStoreNavEntryDecorator()
-                    ),
-                    entryProvider = entryProvider { callsNavEntries(isSplitPane) }
-                  )
-                }
-
-                MainNavigationListLocation.STORIES -> {
-                  NavDisplay<NavKey>(
-                    backStack = mainNavigationViewModel.storiesBackStackEntries,
-                    onBack = { mainNavigationViewModel.popStoriesDetailLocation() },
-                    transitionSpec = { TransitionSpecs.HorizontalSlide.transitionSpec },
-                    popTransitionSpec = { TransitionSpecs.HorizontalSlide.popTransitionSpec },
-                    predictivePopTransitionSpec = { TransitionSpecs.HorizontalSlide.predictivePopTransitionSpec },
-                    entryDecorators = listOf(
-                      rememberSaveableStateHolderNavEntryDecorator(),
-                      rememberViewModelStoreNavEntryDecorator()
-                    ),
-                    entryProvider = entryProvider { storiesNavEntries() }
-                  )
-                }
-              }
-            }
-          },
-          paneExpansionDragHandle = if (contentLayoutData.hasDragHandle()) {
-            {
-              AppPaneDragHandle(
-                paneExpansionState = paneExpansionState,
-                mutableInteractionSource = mutableInteractionSource
-              )
-            }
-          } else {
-            null
-          },
-          animatorFactory = if (mainNavigationState.currentListLocation.isChatsTab) {
-            noEnterTransitionFactory
-          } else {
-            AppScaffoldAnimationStateFactory.Default
           }
-        )
+        ) { paddingValues ->
+          ListDetailNavDisplay(
+            entries = tabEntries,
+            isSplitPane = isSplitPane,
+            paneAnchor = paneAnchor,
+            onBack = { mainNavigationViewModel.onEvent(MainNavigationEvents.ListDetailEvent(ListDetailEvents.Back)) },
+            onExitDetail = { mainNavigationViewModel.onEvent(MainNavigationEvents.ExitDetail) },
+            layout = paneLayout,
+            listPaneChrome = listPaneChrome,
+            emptyDetailContent = emptyDetailContent,
+            isHoldingEnter = isHoldingEnter,
+            onTopEntryReady = { mainNavigationViewModel.navigator.processEvent(ListDetailEvents.TopEntryReady) },
+            modifier = Modifier.padding(paddingValues)
+          )
+        }
       }
     }
 
@@ -738,6 +521,7 @@ class MainActivity :
         // Use pre draw listener to delay drawing frames till conversation list is ready
         return if (onFirstRender) {
           content.viewTreeObserver.removeOnPreDrawListener(this)
+          SignalTrace.endAsyncSection(FIRST_FRAME_HOLD_TRACE, this@MainActivity.hashCode())
           true
         } else {
           false
@@ -749,33 +533,132 @@ class MainActivity :
 
     mediaController = VoiceNoteMediaController(this, true)
 
-    handleDeepLinkIntent(intent)
+    handleDeepLinkIntent(intent, isNewActivity = true)
     CachedInflater.from(this).clear()
 
     lifecycleDisposable += vitalsViewModel.vitalsState.subscribe(this::presentVitalsState)
+    SignalTrace.endSection()
   }
 
   /**
-   * Creates and wraps a scaffold navigator such that we can use it to operate with both
-   * our split pane and legacy activities.
+   * Builds the geometry for the list/detail split and keeps it following the view-model's anchor.
    */
-  @OptIn(ExperimentalMaterial3AdaptiveApi::class)
   @Composable
-  private fun rememberNavigator(
-    isSplitPane: Boolean,
-    contentLayoutData: MainContentLayoutData,
-    maxWidth: Dp
-  ): AppScaffoldNavigator<Any> {
-    val scaffoldNavigator = rememberThreePaneScaffoldNavigatorDelegate(
-      isSplitPane = isSplitPane,
-      horizontalPartitionSpacerSize = contentLayoutData.partitionWidth,
-      defaultPanePreferredWidth = contentLayoutData.rememberDefaultPanePreferredWidth(maxWidth)
+  private fun rememberMainPaneLayout(
+    contentLayoutData: ListDetailPaneMetrics,
+    maxWidth: Dp,
+    toolbarMode: MainToolbarMode,
+    paneAnchor: PaneAnchor
+  ): ListDetailPaneLayout {
+    val navigationType = NavigationType.rememberNavigationType()
+
+    return rememberListDetailPaneLayout(
+      paneAnchor = paneAnchor,
+      maxWidth = maxWidth,
+      onAnchorSelected = { mainNavigationViewModel.onEvent(MainNavigationEvents.ListDetailEvent(ListDetailEvents.AnchorSelected(it))) },
+      metrics = contentLayoutData,
+      // Searching hides the rail, leaving nothing of the list pane behind once the detail fills the window.
+      collapsedListWidth = when {
+        toolbarMode == MainToolbarMode.SEARCH -> 0.dp
+        navigationType == NavigationType.BAR -> 0.dp
+        else -> RAIL_WIDTH
+      }
     )
+  }
 
-    val coroutine = rememberCoroutineScope()
+  /**
+   * The chrome belonging to the list pane — navigation rail or bar, toolbar, and the floating buttons and
+   * megaphones layered over the list — wrapped around [content].
+   *
+   * Handed to [ListDetailNavDisplay] as a [ListPaneChrome] rather than as a scene parameter: a scene excludes
+   * its content lambda from equality, so anything captured there would go stale when an equal instance is
+   * retained.
+   */
+  @Composable
+  private fun MainListPaneChrome(
+    modifier: Modifier = Modifier,
+    content: @Composable () -> Unit
+  ) {
+    val mainToolbarState by toolbarViewModel.state.collectAsStateWithLifecycle()
+    val mainNavigationState by mainNavigationViewModel.mainNavigationBarState.collectAsStateWithLifecycle()
+    val megaphone by mainNavigationViewModel.megaphone.collectAsStateWithLifecycle()
 
-    return remember(scaffoldNavigator, coroutine) {
-      mainNavigationViewModel.wrapNavigator(coroutine, scaffoldNavigator)
+    val isSplitPane = LocalResources.current.rememberIsSplitPane()
+    val contentLayoutData = rememberListDetailPaneMetrics(listPaddingStart = mainToolbarState.mode.listPaddingStart)
+    val navigationType = NavigationType.rememberNavigationType()
+
+    val bottomChromeState = remember(mainToolbarState.destination, mainToolbarState.mode, megaphone) {
+      MainBottomChromeState(
+        destination = mainToolbarState.destination,
+        mainToolbarMode = mainToolbarState.mode,
+        megaphoneState = MainMegaphoneState(
+          megaphone = megaphone,
+          mainToolbarMode = mainToolbarState.mode
+        )
+      )
+    }
+
+    val listContainerColor = if (isSplitPane) {
+      SignalTheme.colors.colorSurface1
+    } else {
+      MaterialTheme.colorScheme.surface
+    }
+
+    Row(modifier = modifier.fillMaxSize()) {
+      if (navigationType == NavigationType.RAIL) {
+        AnimatedVisibility(
+          visible = mainToolbarState.mode != MainToolbarMode.SEARCH,
+          enter = expandHorizontally(expandFrom = Alignment.Start) + fadeIn(),
+          exit = shrinkHorizontally(shrinkTowards = Alignment.Start) + fadeOut()
+        ) {
+          MainNavigationRail(
+            state = mainNavigationState,
+            mainFloatingActionButtonsCallback = mainBottomChromeCallback,
+            onDestinationSelected = mainNavigationCallback
+          )
+        }
+      }
+
+      Column(
+        modifier = Modifier
+          .weight(1f)
+          .fillMaxSize()
+          .background(listContainerColor, contentLayoutData.shape)
+          .clip(contentLayoutData.shape)
+      ) {
+        MainToolbar(
+          state = mainToolbarState,
+          callback = toolbarCallback
+        )
+
+        Box(modifier = Modifier.weight(1f)) {
+          content()
+
+          MainBottomChrome(
+            state = bottomChromeState,
+            callback = mainBottomChromeCallback,
+            megaphoneActionController = megaphoneActionController,
+            modifier = Modifier.align(Alignment.BottomCenter)
+          )
+        }
+
+        if (navigationType == NavigationType.BAR && mainToolbarState.mode == MainToolbarMode.FULL) {
+          Column(
+            modifier = Modifier
+              .clip(contentLayoutData.navigationBarShape)
+              .background(color = SignalTheme.colors.colorSurface2)
+          ) {
+            MainNavigationBar(
+              state = mainNavigationState,
+              onDestinationSelected = mainNavigationCallback
+            )
+
+            if (!isSplitPane) {
+              Spacer(Modifier.windowInsetsPadding(WindowInsets.navigationBarsCompat))
+            }
+          }
+        }
+      }
     }
   }
 
@@ -791,34 +674,17 @@ class MainActivity :
           SignalTheme.colors.colorSurface1
         }
 
-        val context = LocalContext.current
-        val isDarkTheme = isSystemInDarkTheme()
-        val navBarColor = if (isSplitPane) backgroundColor.toArgb() else ContextCompat.getColor(context, CoreUiR.color.signal_colorSurface2)
-        LaunchedEffect(isDarkTheme, navBarColor) {
-          if (Build.VERSION.SDK_INT >= 26) {
-            enableEdgeToEdge(
-              navigationBarStyle = if (isDarkTheme) {
-                SystemBarStyle.dark(navBarColor)
-              } else {
-                SystemBarStyle.light(navBarColor, navBarColor)
-              }
-            )
-          } else {
-            enableEdgeToEdge()
-          }
-        }
-
         val modifier = when {
           isSplitPane -> {
             Modifier
-              .systemBarsPadding()
+              .windowInsetsPadding(WindowInsets.systemBarsCompat)
               .displayCutoutPadding()
           }
 
           else ->
             Modifier
               .windowInsetsPadding(
-                WindowInsets.navigationBars.only(WindowInsetsSides.Horizontal)
+                WindowInsets.navigationBarsCompat.only(WindowInsetsSides.Horizontal)
                   .add(WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal))
               )
         }
@@ -840,29 +706,24 @@ class MainActivity :
 
   override fun onNewIntent(intent: Intent) {
     super.onNewIntent(intent)
-    handleDeepLinkIntent(intent)
+    handleDeepLinkIntent(intent, isNewActivity = false)
 
     val extras = intent.extras ?: return
 
-    val detailLocation = extras.getParcelableCompat(KEY_DETAIL_LOCATION, MainNavigationDetailLocation::class.java)
-    if (detailLocation != null) {
-      goTo(detailLocation)
+    if (!isTrustedIntent(intent)) {
+      Log.w(TAG, "Received navigation extras through an exported entry point. Ignoring them.")
       return
     }
 
-    val startingTab = extras.getSerializableCompat(KEY_STARTING_TAB, MainNavigationListLocation::class.java)
+    if (extras.getBoolean(KEY_EXIT_DETAIL, false)) {
+      mainNavigationViewModel.onEvent(MainNavigationEvents.ExitDetail)
+      return
+    }
 
-    when (startingTab) {
-      MainNavigationListLocation.CHATS -> mainNavigationViewModel.onChatsSelected()
-      MainNavigationListLocation.ARCHIVE -> mainNavigationViewModel.onArchiveSelected()
-      MainNavigationListLocation.CALLS -> mainNavigationViewModel.onCallsSelected()
-      MainNavigationListLocation.STORIES -> {
-        if (Stories.isFeatureEnabled()) {
-          mainNavigationViewModel.onStoriesSelected()
-        }
-      }
+    val startingTab = extras.getSerializableCompat(KEY_STARTING_TAB, MainListRoute::class.java) ?: return
 
-      null -> Unit
+    if (startingTab != MainListRoute.Stories || Stories.isFeatureEnabled()) {
+      mainNavigationViewModel.onEvent(MainNavigationEvents.GoToTab(startingTab))
     }
   }
 
@@ -873,6 +734,10 @@ class MainActivity :
 
   override fun onResume() {
     super.onResume()
+    if (coverHold == CoverHold.AWAITING_STOP) {
+      coverHold = CoverHold.NONE
+    }
+    hasBeenOffScreen = false
     dynamicTheme.onResume(this)
 
     toolbarViewModel.refresh()
@@ -899,16 +764,31 @@ class MainActivity :
     }
 
     vitalsViewModel.checkSlowNotificationHeuristics()
-    mainNavigationViewModel.refreshNavigationBarState()
+    mainNavigationViewModel.onEvent(MainNavigationEvents.RefreshNavigationBar)
 
     CallQuality.consumeQualityRequest()?.let {
       CallQualityBottomSheetFragment.create(it).show(supportFragmentManager, BottomSheetUtil.STANDARD_BOTTOM_SHEET_FRAGMENT_TAG)
     }
   }
 
+  override fun onPause() {
+    super.onPause()
+    if (coverHold == CoverHold.AWAITING_LAUNCH) {
+      findViewById<View>(android.R.id.content).removeCallbacks(coverLaunchTimeout)
+      coverHold = CoverHold.AWAITING_STOP
+    }
+  }
+
   override fun onStop() {
     super.onStop()
+    hasBeenOffScreen = true
+    coverHold = CoverHold.NONE
     SplashScreenUtil.setSplashScreenThemeIfNecessary(this, SignalStore.settings.theme)
+  }
+
+  override fun onDestroy() {
+    AppForegroundObserver.removeListener(appForegroundListener)
+    super.onDestroy()
   }
 
   @Suppress("OVERRIDE_DEPRECATION")
@@ -919,13 +799,9 @@ class MainActivity :
 
   override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
     super.onActivityResult(requestCode, resultCode, data)
-    if (requestCode == MainNavigator.REQUEST_CONFIG_CHANGES && resultCode == RESULT_CONFIG_CHANGED) {
-      recreate()
-    }
-
     if (resultCode == RESULT_OK && requestCode == CreateSvrPinActivity.REQUEST_NEW_PIN) {
       mainNavigationViewModel.snackbarRegistry.emit(SnackbarState(message = getString(R.string.ConfirmKbsPinFragment__pin_created), hostKey = MainSnackbarHostKey.MainChrome))
-      mainNavigationViewModel.onMegaphoneCompleted(Megaphones.Event.PINS_FOR_ALL)
+      mainNavigationViewModel.onEvent(MainNavigationEvents.MegaphoneCompleted(Megaphones.Event.PINS_FOR_ALL))
     }
 
     if (resultCode == RESULT_OK && requestCode == UsernameEditFragment.REQUEST_CODE) {
@@ -946,7 +822,43 @@ class MainActivity :
           hostKey = MainSnackbarHostKey.MainChrome
         )
       )
-      mainNavigationViewModel.onMegaphoneSnoozed(Megaphones.Event.VERIFY_BACKUP_KEY)
+      mainNavigationViewModel.onEvent(MainNavigationEvents.MegaphoneSnoozed(Megaphones.Event.VERIFY_BACKUP_KEY))
+    }
+
+    if (requestCode == AppSettingsActivity.REQUEST_CODE_UPGRADE_LOCAL_BACKUPS) {
+      mainNavigationViewModel.onEvent(MainNavigationEvents.MegaphoneSnoozed(Megaphones.Event.USE_NEW_ON_DEVICE_BACKUPS))
+    }
+
+    if (resultCode == RESULT_OK && requestCode == TwoFactorVerifyActivity.REQUEST_CODE) {
+      val message = when (TwoFactorVerifyActivity.getVerifiedMethod(data)) {
+        TwoFactorVerifyMethod.AUTHENTICATOR_APP -> getString(R.string.TwoFactorReminderMegaphone__thanks_for_confirming_your_authenticator_app)
+        TwoFactorVerifyMethod.PASSKEY -> getString(R.string.TwoFactorReminderMegaphone__thanks_for_confirming_your_passkey)
+        null -> null
+      }
+
+      if (message != null) {
+        mainNavigationViewModel.snackbarRegistry.emit(
+          SnackbarState(
+            message = message,
+            duration = Snackbars.Duration.SHORT,
+            hostKey = MainSnackbarHostKey.MainChrome
+          )
+        )
+      }
+
+      mainNavigationViewModel.onEvent(MainNavigationEvents.MegaphoneSnoozed(Megaphones.Event.TWO_FACTOR_REMINDER))
+    }
+
+    if (resultCode == RESULT_OK && requestCode == SignalLoginVerifyActivity.REQUEST_CODE) {
+      mainNavigationViewModel.snackbarRegistry.emit(
+        SnackbarState(
+          message = getString(R.string.SignalLoginReminderMegaphone__thanks_for_confirming_your_signal_login),
+          duration = Snackbars.Duration.SHORT,
+          hostKey = MainSnackbarHostKey.MainChrome
+        )
+      )
+
+      mainNavigationViewModel.onEvent(MainNavigationEvents.MegaphoneSnoozed(Megaphones.Event.SIGNAL_LOGIN_REMINDER))
     }
   }
 
@@ -1006,8 +918,8 @@ class MainActivity :
     toolbarViewModel.presentToolbarForCurrentDestination()
   }
 
-  private fun handleDeepLinkIntent(intent: Intent) {
-    handleConversationIntent(intent)
+  private fun handleDeepLinkIntent(intent: Intent, isNewActivity: Boolean) {
+    handleConversationIntent(intent, isNewActivity)
     handleGroupLinkInIntent(intent)
     handleProxyInIntent(intent)
     handleSignalMeIntent(intent)
@@ -1029,9 +941,9 @@ class MainActivity :
     }
   }
 
-  private fun handleConversationIntent(intent: Intent) {
+  private fun handleConversationIntent(intent: Intent, isNewActivity: Boolean) {
     if (ConversationIntents.isConversationIntent(intent)) {
-      if (!isTrustedConversationIntent(intent)) {
+      if (!isTrustedIntent(intent)) {
         Log.w(TAG, "Received a conversation intent through an exported entry point. Ignoring its extras.")
         intent.action = null
         setIntent(intent)
@@ -1046,18 +958,107 @@ class MainActivity :
         return
       }
 
-      mainNavigationViewModel.goTo(MainNavigationListLocation.CHATS)
-      mainNavigationViewModel.goTo(MainNavigationDetailLocation.Conversation(ConversationIntents.readArgsFromBundle(extras)))
+      val conversationArgs = ConversationIntents.readArgsFromBundle(extras)
+
+      if (hasBeenOffScreen) {
+        if (isNewActivity) {
+          holdDrawingUntilConversationOpens(conversationArgs.recipientId)
+        } else {
+          holdDrawingUntilConversationRenders()
+        }
+
+        if (conversationArgs.mayOpenMediaEditor()) {
+          holdDrawingUntilCovered()
+        } else if (AppForegroundObserver.isForegrounded()) {
+          overridePendingTransition(R.anim.pane_shift_enter, R.anim.stationary)
+        }
+      }
+
+      mainNavigationViewModel.onEvent(MainNavigationEvents.GoToDetail(MainDetailRoute.Conversation(conversationArgs)))
       intent.action = null
       setIntent(intent)
     }
   }
 
   /**
-   * While MainActivity isn't exporting, we have launcher aliases that are, so we verify that someone isn't launching us through those befre
-   * respecting various intent attributes.
+   * Keeps the window from drawing until the conversation about to be opened has rendered, so that opening it from off
+   * screen reveals the finished conversation rather than whatever was beneath it.
    */
-  private fun isTrustedConversationIntent(intent: Intent): Boolean {
+  private fun holdDrawingUntilConversationRenders() {
+    val navigator = mainNavigationViewModel.navigator
+    val wasHolding = navigator.isHoldingEnter.value
+    navigator.processEvent(ListDetailEvents.HoldNextEnter)
+
+    if (wasHolding) {
+      return
+    }
+
+    holdDrawingWhile { navigator.isHoldingEnter.value }
+  }
+
+  /**
+   * Keeps a new window from drawing until the conversation about to be opened is on the back stack, so that its first
+   * frame shows the conversation rather than the chat list. Unlike [holdDrawingUntilConversationRenders], it doesn't wait
+   * for the conversation's content.
+   */
+  private fun holdDrawingUntilConversationOpens(recipientId: RecipientId) {
+    val navigator = mainNavigationViewModel.navigator
+    navigator.processEvent(ListDetailEvents.HoldNextEnter)
+
+    holdDrawingWhile {
+      val openedRecipientId = (navigator.detail.value as? MainDetailRoute.Conversation)?.conversationArgs?.recipientId
+      navigator.isHoldingEnter.value && openedRecipientId != recipientId
+    }
+  }
+
+  /**
+   * Keeps the window from drawing until another activity covers it, so that a conversation which immediately hands off to
+   * the media editor isn't flashed on screen first. Ends early if the conversation reports it isn't opening one, and gives
+   * up after [COVER_LAUNCH_TIMEOUT] if nothing is launched.
+   */
+  private fun holdDrawingUntilCovered() {
+    if (coverHold != CoverHold.NONE) {
+      return
+    }
+
+    coverHold = CoverHold.AWAITING_LAUNCH
+    holdDrawingWhile { coverHold != CoverHold.NONE }
+
+    val content: View = findViewById(android.R.id.content)
+    content.removeCallbacks(coverLaunchTimeout)
+    content.postDelayed(coverLaunchTimeout, COVER_LAUNCH_TIMEOUT.inWholeMilliseconds)
+  }
+
+  override fun onMediaEditorNotOpened() {
+    if (coverHold == CoverHold.AWAITING_LAUNCH) {
+      findViewById<View>(android.R.id.content).removeCallbacks(coverLaunchTimeout)
+      coverHold = CoverHold.NONE
+    }
+  }
+
+  /**
+   * Cancels every window draw while [isHolding] returns true.
+   */
+  private fun holdDrawingWhile(isHolding: () -> Boolean) {
+    val content: View = findViewById(android.R.id.content)
+    content.viewTreeObserver.addOnPreDrawListener(object : ViewTreeObserver.OnPreDrawListener {
+      override fun onPreDraw(): Boolean {
+        if (isHolding()) {
+          return false
+        }
+
+        content.viewTreeObserver.removeOnPreDrawListener(this)
+        return true
+      }
+    })
+  }
+
+  /**
+   * While MainActivity isn't exported, we have launcher aliases that are, so we verify that someone isn't launching us through those before
+   * respecting various intent attributes. Only intents addressed directly to MainActivity can come from our own code, since other apps are
+   * unable to target a non-exported component.
+   */
+  private fun isTrustedIntent(intent: Intent): Boolean {
     return intent.component?.className == MainActivity::class.java.name
   }
 
@@ -1098,7 +1099,7 @@ class MainActivity :
   private fun handleQuickRestoreIntent(intent: Intent) {
     intent.data?.let { data ->
       CommunicationActions.handlePotentialQuickRestoreUrl(this, data.toString()) {
-        onCameraClick(MainNavigationListLocation.CHATS, isForQuickRestore = true)
+        onCameraClick(MainListRoute.Chats, isForQuickRestore = true)
       }
     }
   }
@@ -1141,7 +1142,7 @@ class MainActivity :
     }
   }
 
-  private fun onCameraClick(destination: MainNavigationListLocation, isForQuickRestore: Boolean) {
+  private fun onCameraClick(destination: MainListRoute, isForQuickRestore: Boolean) {
     val onGranted = {
       if (isForQuickRestore) {
         startActivity(MediaSendLauncher.cameraForQuickRestore(context = this@MainActivity))
@@ -1149,7 +1150,7 @@ class MainActivity :
         startActivity(
           MediaSendLauncher.camera(
             context = this@MainActivity,
-            isStory = destination == MainNavigationListLocation.STORIES
+            isStory = destination == MainListRoute.Stories
           )
         )
       }
@@ -1183,7 +1184,7 @@ class MainActivity :
     }
 
     override fun onOpenArchiveClick() {
-      mainNavigationViewModel.onArchiveSelected()
+      mainNavigationViewModel.onEvent(MainNavigationEvents.GoToTab(MainListRoute.Archive))
     }
 
     override fun onStarredMessagesClick() {
@@ -1192,6 +1193,14 @@ class MainActivity :
 
     override fun onSettingsClick() {
       openSettings.launch(AppSettingsActivity.home(this@MainActivity))
+    }
+
+    override fun onDonateClick() {
+      if (AppSettingsRepository.likelyCanManageDonations()) {
+        openSettings.launch(AppSettingsActivity.manageSubscriptions(this@MainActivity))
+      } else {
+        CommunicationActions.openBrowserLink(this@MainActivity, getString(R.string.donate_url))
+      }
     }
 
     override fun onNotificationProfileClick() {
@@ -1219,11 +1228,11 @@ class MainActivity :
     }
 
     override fun onStoryPrivacyClick() {
-      mainNavigationViewModel.goTo(MainNavigationDetailLocation.Stories.PrivacySettings)
+      mainNavigationViewModel.onEvent(MainNavigationEvents.GoToDetail(MainDetailRoute.Stories.PrivacySettings))
     }
 
     override fun onStoryArchiveClick() {
-      mainNavigationViewModel.goTo(MainNavigationDetailLocation.Stories.Archive)
+      mainNavigationViewModel.onEvent(MainNavigationEvents.GoToDetail(MainDetailRoute.Stories.Archive))
     }
 
     override fun onCloseSearchClick() {
@@ -1270,12 +1279,12 @@ class MainActivity :
       startActivity(NewCallActivity.createIntent(this@MainActivity))
     }
 
-    override fun onCameraClick(destination: MainNavigationListLocation) {
+    override fun onCameraClick(destination: MainListRoute) {
       onCameraClick(destination, false)
     }
 
     override fun onMegaphoneVisible(megaphone: Megaphone) {
-      mainNavigationViewModel.onMegaphoneVisible(megaphone)
+      mainNavigationViewModel.onEvent(MainNavigationEvents.MegaphoneVisible(megaphone))
     }
 
     override fun onSnackbarDismissed() = Unit
@@ -1304,11 +1313,11 @@ class MainActivity :
     }
 
     override fun onMegaphoneSnooze(event: Megaphones.Event) {
-      mainNavigationViewModel.onMegaphoneSnoozed(event)
+      mainNavigationViewModel.onEvent(MainNavigationEvents.MegaphoneSnoozed(event))
     }
 
     override fun onMegaphoneCompleted(event: Megaphones.Event) {
-      mainNavigationViewModel.onMegaphoneCompleted(event)
+      mainNavigationViewModel.onEvent(MainNavigationEvents.MegaphoneCompleted(event))
     }
 
     override fun onMegaphoneDialogFragmentRequested(dialogFragment: DialogFragment) {
@@ -1316,17 +1325,15 @@ class MainActivity :
     }
   }
 
-  private inner class MainNavigationCallback : (MainNavigationListLocation) -> Unit {
-    override fun invoke(location: MainNavigationListLocation) {
-      when (location) {
-        MainNavigationListLocation.CHATS -> mainNavigationViewModel.onChatsSelected()
-        MainNavigationListLocation.CALLS -> mainNavigationViewModel.onCallsSelected()
-        MainNavigationListLocation.STORIES -> mainNavigationViewModel.onStoriesSelected()
-        MainNavigationListLocation.ARCHIVE -> mainNavigationViewModel.onArchiveSelected()
-      }
-    }
-  }
+  override fun onEvent(event: MainNavigationEvents) = mainNavigationViewModel.onEvent(event)
+}
 
-  override fun goTo(location: MainNavigationListLocation) = mainNavigationViewModel.goTo(location)
-  override fun goTo(location: MainNavigationDetailLocation) = mainNavigationViewModel.goTo(location)
+/**
+ * Progress of [MainActivity.holdDrawingUntilCovered]. Once another activity has been launched the hold lasts until it
+ * covers this one, or until this one resumes again if it never does.
+ */
+private enum class CoverHold {
+  NONE,
+  AWAITING_LAUNCH,
+  AWAITING_STOP
 }

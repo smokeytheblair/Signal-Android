@@ -2,6 +2,8 @@ package org.thoughtcrime.securesms.conversation;
 
 import androidx.annotation.NonNull;
 
+import org.signal.remoteconfig.RemoteConfig;
+
 import org.thoughtcrime.securesms.conversation.mutiselect.MultiselectCollection;
 import org.thoughtcrime.securesms.conversation.mutiselect.MultiselectPart;
 import org.thoughtcrime.securesms.database.model.MmsMessageRecord;
@@ -20,6 +22,7 @@ public final class MenuState {
 
   private final boolean forward;
   private final boolean reply;
+  private final boolean replyPrivately;
   private final boolean details;
   private final boolean saveAttachment;
   private final boolean resend;
@@ -33,23 +36,26 @@ public final class MenuState {
   private final boolean unpinMessage;
   private final boolean starMessage;
   private final boolean unstarMessage;
+  private final boolean viewStickerPack;
 
   private MenuState(@NonNull Builder builder) {
-    forward        = builder.forward;
-    reply          = builder.reply;
-    details        = builder.details;
-    saveAttachment = builder.saveAttachment;
-    resend         = builder.resend;
-    copy           = builder.copy;
-    delete         = builder.delete;
-    reactions      = builder.reactions;
-    paymentDetails = builder.paymentDetails;
-    edit           = builder.edit;
-    pollTerminate  = builder.pollTerminate;
-    pinMessage     = builder.pinMessage;
-    unpinMessage   = builder.unpinMessage;
-    starMessage    = builder.starMessage;
-    unstarMessage  = builder.unstarMessage;
+    forward         = builder.forward;
+    reply           = builder.reply;
+    replyPrivately  = builder.replyPrivately;
+    details         = builder.details;
+    saveAttachment  = builder.saveAttachment;
+    resend          = builder.resend;
+    copy            = builder.copy;
+    delete          = builder.delete;
+    reactions       = builder.reactions;
+    paymentDetails  = builder.paymentDetails;
+    edit            = builder.edit;
+    pollTerminate   = builder.pollTerminate;
+    pinMessage      = builder.pinMessage;
+    unpinMessage    = builder.unpinMessage;
+    starMessage     = builder.starMessage;
+    unstarMessage   = builder.unstarMessage;
+    viewStickerPack = builder.viewStickerPack;
   }
 
   public boolean shouldShowForwardAction() {
@@ -58,6 +64,10 @@ public final class MenuState {
 
   public boolean shouldShowReplyAction() {
     return reply;
+  }
+
+  public boolean shouldShowReplyPrivatelyAction() {
+    return replyPrivately;
   }
 
   public boolean shouldShowDetailsAction() {
@@ -110,6 +120,10 @@ public final class MenuState {
 
   public boolean shouldShowUnstarMessage() {
     return unstarMessage;
+  }
+
+  public boolean shouldShowViewStickerPackAction() {
+    return viewStickerPack;
   }
 
   public static MenuState getMenuState(@NonNull Recipient conversationRecipient,
@@ -221,6 +235,7 @@ public final class MenuState {
     if (uniqueRecords > 1) {
       builder.shouldShowForwardAction(shouldShowForwardAction)
              .shouldShowReplyAction(false)
+             .shouldShowReplyPrivatelyAction(false)
              .shouldShowDetailsAction(false)
              .shouldShowSaveAttachmentAction(false)
              .shouldShowResendAction(false)
@@ -229,7 +244,8 @@ public final class MenuState {
              .shouldShowPinMessage(false)
              .shouldShowUnpinMessage(false)
              .shouldShowStarMessage(false)
-             .shouldShowUnstarMessage(false);
+             .shouldShowUnstarMessage(false)
+             .shouldShowViewStickerPack(false);
     } else {
       MultiselectPart multiSelectRecord = selectedParts.iterator().next();
 
@@ -247,7 +263,9 @@ public final class MenuState {
                                              ((MmsMessageRecord)messageRecord).getSlideDeck().getStickerSlide() == null)
              .shouldShowForwardAction(shouldShowForwardAction)
              .shouldShowDetailsAction(!actionMessage && !conversationRecipient.isReleaseNotes())
-             .shouldShowReplyAction(canReplyToMessage(conversationRecipient, actionMessage, messageRecord, shouldShowMessageRequest, isNonAdminInAnnouncementGroup));
+             .shouldShowReplyAction(canReplyToMessage(conversationRecipient, actionMessage, messageRecord, shouldShowMessageRequest, isNonAdminInAnnouncementGroup))
+             .shouldShowReplyPrivatelyAction(canReplyPrivately(conversationRecipient, actionMessage, messageRecord, shouldShowMessageRequest))
+             .shouldShowViewStickerPack(!remoteDelete && MessageRecordUtil.hasSticker(messageRecord));
 
       builder.shouldShowEdit(!actionMessage &&
                              hasText &&
@@ -295,6 +313,26 @@ public final class MenuState {
            !conversationRecipient.isReleaseNotes();
   }
 
+  public static boolean canReplyPrivately(@NonNull Recipient conversationRecipient,
+                                          boolean actionMessage,
+                                          @NonNull MessageRecord messageRecord,
+                                          boolean isDisplayingMessageRequest)
+  {
+    Recipient author = messageRecord.getFromRecipient();
+
+    return RemoteConfig.replyPrivately() &&
+           conversationRecipient.isPushGroup() &&
+           !actionMessage &&
+           !messageRecord.isOutgoing() &&
+           !messageRecord.isRemoteDelete() &&
+           !messageRecord.isPending() &&
+           !messageRecord.isFailed() &&
+           !isDisplayingMessageRequest &&
+           messageRecord.isSecure() &&
+           !author.isSelf() &&
+           !author.isBlocked();
+  }
+
   public static boolean isActionMessage(@NonNull MessageRecord messageRecord) {
     return messageRecord.isInMemoryMessageRecord() || messageRecord.isUpdate();
   }
@@ -303,6 +341,7 @@ public final class MenuState {
 
     private boolean forward;
     private boolean reply;
+    private boolean replyPrivately;
     private boolean details;
     private boolean saveAttachment;
     private boolean resend;
@@ -316,6 +355,7 @@ public final class MenuState {
     private boolean unpinMessage;
     private boolean starMessage;
     private boolean unstarMessage;
+    private boolean viewStickerPack;
 
     @NonNull Builder shouldShowForwardAction(boolean forward) {
       this.forward = forward;
@@ -324,6 +364,11 @@ public final class MenuState {
 
     @NonNull Builder shouldShowReplyAction(boolean reply) {
       this.reply = reply;
+      return this;
+    }
+
+    @NonNull Builder shouldShowReplyPrivatelyAction(boolean replyPrivately) {
+      this.replyPrivately = replyPrivately;
       return this;
     }
 
@@ -389,6 +434,11 @@ public final class MenuState {
 
     @NonNull Builder shouldShowUnstarMessage(boolean unstarMessage) {
       this.unstarMessage = unstarMessage;
+      return this;
+    }
+
+    @NonNull Builder shouldShowViewStickerPack(boolean viewStickerPack) {
+      this.viewStickerPack = viewStickerPack;
       return this;
     }
 

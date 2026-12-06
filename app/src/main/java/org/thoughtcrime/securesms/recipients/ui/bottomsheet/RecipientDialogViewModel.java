@@ -16,6 +16,7 @@ import androidx.lifecycle.ViewModelProvider;
 
 import com.google.android.material.dialog.MaterialAlertDialogBuilder;
 
+import org.signal.core.models.recipients.RecipientId;
 import org.signal.core.util.ThreadUtil;
 import org.signal.core.util.concurrent.SignalExecutors;
 import org.signal.storageservice.storage.protos.groups.AccessControl;
@@ -35,18 +36,17 @@ import org.thoughtcrime.securesms.groups.memberlabel.MemberLabelRepository;
 import org.thoughtcrime.securesms.groups.memberlabel.StyledMemberLabel;
 import org.thoughtcrime.securesms.groups.ui.GroupChangeFailureReason;
 import org.thoughtcrime.securesms.groups.ui.GroupErrors;
+import org.thoughtcrime.securesms.groups.ui.RemoveFromGroupDialog;
 import org.thoughtcrime.securesms.groups.ui.addtogroup.AddToGroupsActivity;
 import org.thoughtcrime.securesms.jobs.AvatarGroupsV2DownloadJob;
 import org.thoughtcrime.securesms.jobs.RetrieveProfileAvatarJob;
 import org.thoughtcrime.securesms.keyvalue.SignalStore;
 import org.thoughtcrime.securesms.recipients.LiveRecipient;
 import org.thoughtcrime.securesms.recipients.Recipient;
-import org.thoughtcrime.securesms.recipients.RecipientId;
 import org.thoughtcrime.securesms.recipients.RecipientUtil;
 import org.thoughtcrime.securesms.stories.StoryViewerArgs;
 import org.thoughtcrime.securesms.stories.viewer.StoryViewerActivity;
 import org.thoughtcrime.securesms.util.CommunicationActions;
-import org.thoughtcrime.securesms.util.TextSecurePreferences;
 import org.thoughtcrime.securesms.util.livedata.LiveDataUtil;
 import org.thoughtcrime.securesms.verify.VerifyIdentityActivity;
 
@@ -55,6 +55,7 @@ import java.util.Optional;
 
 import io.reactivex.rxjava3.disposables.CompositeDisposable;
 import io.reactivex.rxjava3.disposables.Disposable;
+import kotlin.Unit;
 
 final class RecipientDialogViewModel extends ViewModel {
 
@@ -80,7 +81,7 @@ final class RecipientDialogViewModel extends ViewModel {
     this.storyViewState             = new MutableLiveData<>();
     this.recipientDetailsState      = new MutableLiveData<>();
     this.disposables                = new CompositeDisposable();
-    this.isDeprecatedOrUnregistered = SignalStore.misc().isClientDeprecated() || TextSecurePreferences.isUnauthorizedReceived(context);
+    this.isDeprecatedOrUnregistered = SignalStore.misc().isClientDeprecated() || SignalStore.account().isUnauthorizedReceived();
 
     boolean recipientIsSelf = recipientDialogRepository.getRecipientId().equals(Recipient.self().getId());
 
@@ -104,10 +105,11 @@ final class RecipientDialogViewModel extends ViewModel {
         return new AdminActionStatus(active && inGroup && localAdmin,
                                      active && inGroup && localAdmin && !recipientAdmin,
                                      active && inGroup && localAdmin && recipientAdmin,
-                                     isLinkActive);
+                                     isLinkActive,
+                                     group.getTitle() != null ? group.getTitle() : "");
       });
     } else {
-      adminActionStatus = new MutableLiveData<>(new AdminActionStatus(false, false, false, false));
+      adminActionStatus = new MutableLiveData<>(new AdminActionStatus(false, false, false, false, ""));
     }
 
     boolean isSelf = recipientDialogRepository.getRecipientId().equals(Recipient.self().getId());
@@ -255,7 +257,7 @@ final class RecipientDialogViewModel extends ViewModel {
                              recipientDialogRepository.setMemberAdmin(true, result -> {
                                                                         adminActionBusy.setValue(false);
                                                                         if (!result) {
-                                                                          Toast.makeText(activity, R.string.ManageGroupActivity_failed_to_update_the_group, Toast.LENGTH_SHORT).show();
+                                                                          Toast.makeText(activity, R.string.GroupErrors__failed_to_update_the_group, Toast.LENGTH_SHORT).show();
                                                                         }
                                                                       },
                                                                       this::showErrorToast);
@@ -280,7 +282,7 @@ final class RecipientDialogViewModel extends ViewModel {
                                recipientDialogRepository.setMemberAdmin(false, result -> {
                                                                           adminActionBusy.setValue(false);
                                                                           if (!result) {
-                                                                            Toast.makeText(activity, R.string.ManageGroupActivity_failed_to_update_the_group, Toast.LENGTH_SHORT).show();
+                                                                            Toast.makeText(activity, R.string.GroupErrors__failed_to_update_the_group, Toast.LENGTH_SHORT).show();
                                                                           }
                                                                         },
                                                                         this::showErrorToast);
@@ -290,24 +292,25 @@ final class RecipientDialogViewModel extends ViewModel {
     });
   }
 
-  void onRemoveFromGroupClicked(@NonNull Activity activity, boolean isLinkActive, @NonNull Runnable onSuccess) {
-    new MaterialAlertDialogBuilder(activity)
-        .setMessage(context.getString(isLinkActive ? R.string.RecipientBottomSheet_remove_s_from_the_group_they_will_not_be_able_to_rejoin
-                                                   : R.string.RecipientBottomSheet_remove_s_from_the_group,
-                                      Objects.requireNonNull(recipient.getValue()).getDisplayName(context)))
-        .setPositiveButton(R.string.RecipientBottomSheet_remove,
-                           (dialog, which) -> {
-                             adminActionBusy.setValue(true);
-                             recipientDialogRepository.removeMember(result -> {
-                                                                      adminActionBusy.setValue(false);
-                                                                      if (result) {
-                                                                        onSuccess.run();
-                                                                      }
-                                                                    },
-                                                                    this::showErrorToast);
-                           })
-        .setNegativeButton(android.R.string.cancel, (dialog, which) -> {})
-        .show();
+  void onRemoveFromGroupClicked(@NonNull Activity activity, @NonNull AdminActionStatus adminStatus, @NonNull Runnable onSuccess) {
+    Recipient member = Objects.requireNonNull(recipient.getValue());
+
+    RemoveFromGroupDialog.show(activity,
+                               member.getDisplayName(context),
+                               adminStatus.getGroupTitle(),
+                               adminStatus.isLinkActive(),
+                               member.getAdminRemoveAndDeleteCapability().isSupported(),
+                               deleteData -> {
+                                 adminActionBusy.setValue(true);
+                                 recipientDialogRepository.removeMember(deleteData, result -> {
+                                                                          adminActionBusy.setValue(false);
+                                                                          if (result) {
+                                                                            onSuccess.run();
+                                                                          }
+                                                                        },
+                                                                        this::showErrorToast);
+                                 return Unit.INSTANCE;
+                               });
   }
 
   void refreshRecipient() {
@@ -350,12 +353,14 @@ final class RecipientDialogViewModel extends ViewModel {
     private final boolean canMakeAdmin;
     private final boolean canMakeNonAdmin;
     private final boolean isLinkActive;
+    private final String  groupTitle;
 
-    AdminActionStatus(boolean canRemove, boolean canMakeAdmin, boolean canMakeNonAdmin, boolean isLinkActive) {
+    AdminActionStatus(boolean canRemove, boolean canMakeAdmin, boolean canMakeNonAdmin, boolean isLinkActive, @NonNull String groupTitle) {
       this.canRemove       = canRemove;
       this.canMakeAdmin    = canMakeAdmin;
       this.canMakeNonAdmin = canMakeNonAdmin;
       this.isLinkActive    = isLinkActive;
+      this.groupTitle      = groupTitle;
     }
 
     boolean isCanRemove() {
@@ -372,6 +377,10 @@ final class RecipientDialogViewModel extends ViewModel {
 
     boolean isLinkActive() {
       return isLinkActive;
+    }
+
+    @NonNull String getGroupTitle() {
+      return groupTitle;
     }
   }
 

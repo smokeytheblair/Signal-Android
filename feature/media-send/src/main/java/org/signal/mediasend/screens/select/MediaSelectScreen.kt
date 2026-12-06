@@ -5,6 +5,7 @@
 
 package org.signal.mediasend.screens.select
 
+import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.LocalOnBackPressedDispatcherOwner
 import androidx.compose.animation.AnimatedVisibility
@@ -24,7 +25,6 @@ import androidx.compose.foundation.layout.Arrangement.spacedBy
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
@@ -62,6 +62,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalInspectionMode
@@ -89,7 +90,6 @@ import org.signal.core.ui.compose.AllDevicePreviews
 import org.signal.core.ui.compose.Buttons
 import org.signal.core.ui.compose.DayNightPreviews
 import org.signal.core.ui.compose.DropdownMenus
-import org.signal.core.ui.compose.LocalChatColorProvider
 import org.signal.core.ui.compose.Previews
 import org.signal.core.ui.compose.Scaffolds
 import org.signal.core.ui.compose.SignalIcons
@@ -108,6 +108,9 @@ import org.signal.glide.compose.GlideImage
 import org.signal.mediasend.R
 import org.signal.mediasend.screens.MediaSendMetrics
 import org.signal.mediasend.screens.edit.rememberPreviewMedia
+import org.signal.mediasend.screens.shared.NextButton
+import org.signal.mediasend.screens.shared.SelectedMediaThumbnailImage
+import org.signal.mediasend.screens.shared.chatColorFor
 import org.signal.mediasend.test.TestTags
 import org.signal.mediasend.util.formatAsClock
 import kotlin.time.Duration.Companion.milliseconds
@@ -124,7 +127,8 @@ private const val PLACEHOLDER_COUNT = 100
 internal fun MediaSelectScreen(
   state: MediaSelectState,
   onEvent: (MediaSelectScreenEvents) -> Unit,
-  selectionAdditions: Flow<Media> = emptyFlow()
+  selectionAdditions: Flow<Media> = emptyFlow(),
+  thumbnailOverride: (Uri) -> ImageBitmap? = { null }
 ) {
   // Without read access there is nothing to browse, and with selected-photos access and nothing selected there is
   // nothing yet. Both show the placeholder grid behind a call to action, so both use the denser file grid.
@@ -133,7 +137,7 @@ internal fun MediaSelectScreen(
 
   val gridConfiguration = rememberGridConfiguration(state is MediaSelectState.Folders && !showPlaceholders)
   val backDispatcher = LocalOnBackPressedDispatcherOwner.current?.onBackPressedDispatcher
-  val recipientChatColor: Color? = state.recipientId?.let { LocalChatColorProvider.current(it.id).value }
+  val recipientChatColor: Color? = chatColorFor(state.recipientId)
 
   val gridState = rememberLazyGridState()
   val dragToSelectState = rememberDragToSelectMediaState(state, onEvent, gridState)
@@ -156,8 +160,8 @@ internal fun MediaSelectScreen(
   // The system prompt and the app settings round-trip both land us back here, and neither tells us what changed.
   val currentOnEvent by rememberUpdatedState(onEvent)
   LifecycleResumeEffect(Unit) {
-    currentOnEvent(MediaSelectScreenEvents.Refresh)
-    onPauseOrDispose { }
+    currentOnEvent(MediaSelectScreenEvents.Resumed)
+    onPauseOrDispose { currentOnEvent(MediaSelectScreenEvents.Paused) }
   }
 
   Scaffolds.Settings(
@@ -260,6 +264,7 @@ internal fun MediaSelectScreen(
           SelectedMediaRow(
             selectedMedia = state.selectedMedia,
             selectionAdditions = selectionAdditions,
+            thumbnailOverride = thumbnailOverride,
             alignment = gridConfiguration.bottomBarAlignment,
             onEvent = onEvent,
             modifier = Modifier
@@ -268,11 +273,10 @@ internal fun MediaSelectScreen(
           )
 
           NextButton(
-            mediaSelectionCount = state.selectedMedia.size,
+            selectedMediaCount = state.selectedMedia.size,
+            onClick = { onEvent(MediaSelectScreenEvents.NavigateToEdit) },
             recipientChatColor = recipientChatColor
-          ) {
-            onEvent(MediaSelectScreenEvents.NavigateToEdit)
-          }
+          )
         }
       }
     }
@@ -544,7 +548,7 @@ private fun MediaFolderTile(
         modifier = Modifier
           .fillMaxWidth()
           .aspectRatio(1f)
-          .background(color = Previews.rememberRandomColor(), shape = RoundedCornerShape(26.dp))
+          .background(color = Previews.rememberRandomColor(seed = mediaFolder.thumbnailUri), shape = RoundedCornerShape(26.dp))
       )
     } else {
       BoxWithConstraints(
@@ -621,8 +625,8 @@ private fun MediaTile(
       if (LocalInspectionMode.current) {
         Box(
           modifier = Modifier
-            .background(color = Previews.rememberRandomColor())
-            .fillMaxWidth()
+            .size(width = width, height = height)
+            .background(color = Previews.rememberRandomColor(seed = media.uri))
         )
       } else {
         GlideImage(
@@ -684,31 +688,6 @@ private fun MediaTileVideoOverlay(
   }
 }
 
-@Composable
-private fun NextButton(mediaSelectionCount: Int, recipientChatColor: Color? = null, onClick: () -> Unit) {
-  Buttons.MediumTonal(
-    onClick = onClick,
-    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp)
-  ) {
-    Box(
-      modifier = Modifier
-        .background(color = recipientChatColor ?: MaterialTheme.colorScheme.primary, shape = RoundedCornerShape(percent = 50))
-        .ensureWidthIsAtLeastHeight()
-    ) {
-      Text(
-        text = "$mediaSelectionCount",
-        color = if (recipientChatColor != null) SignalTheme.colors.colorOnCustom else MaterialTheme.colorScheme.onPrimary,
-        modifier = Modifier
-      )
-    }
-
-    Icon(
-      imageVector = ImageVector.vectorResource(org.signal.core.ui.R.drawable.symbol_chevron_right_24),
-      contentDescription = stringResource(R.string.MediaSelectScreen__next)
-    )
-  }
-}
-
 /**
  * The rail of currently selected media. Items can be long pressed and dragged to change the order they'll be sent in.
  */
@@ -716,6 +695,7 @@ private fun NextButton(mediaSelectionCount: Int, recipientChatColor: Color? = nu
 private fun SelectedMediaRow(
   selectedMedia: List<Media>,
   selectionAdditions: Flow<Media>,
+  thumbnailOverride: (Uri) -> ImageBitmap?,
   alignment: Alignment.Horizontal,
   onEvent: (MediaSelectScreenEvents) -> Unit,
   modifier: Modifier = Modifier
@@ -761,6 +741,7 @@ private fun SelectedMediaRow(
       ReorderableItem(reorderableListState, index) {
         MediaThumbnail(
           media = media,
+          thumbnailOverride = thumbnailOverride(media.uri),
           modifier = Modifier.testTag(TestTags.selectedMediaThumbnail(media.uri.toString()))
         ) {
           onEvent(MediaSelectScreenEvents.SetFocusedMedia(media))
@@ -774,6 +755,7 @@ private fun SelectedMediaRow(
 @Composable
 private fun MediaThumbnail(
   media: Media,
+  thumbnailOverride: ImageBitmap?,
   modifier: Modifier = Modifier,
   onClick: () -> Unit
 ) {
@@ -786,19 +768,11 @@ private fun MediaThumbnail(
       .background(color = MaterialTheme.colorScheme.surfaceVariant)
       .clickable(onClick = onClick, onClickLabel = media.fileName, role = Role.Button)
   ) {
-    if (LocalInspectionMode.current) {
-      Box(
-        modifier = Modifier
-          .fillMaxSize()
-          .background(color = Previews.rememberRandomColor())
-      )
-    } else {
-      GlideImage(
-        model = media.uri,
-        imageSize = MediaSendMetrics.SelectedMediaPreviewSize,
-        modifier = Modifier.fillMaxSize()
-      )
-    }
+    SelectedMediaThumbnailImage(
+      media = media,
+      thumbnailOverride = thumbnailOverride,
+      modifier = Modifier.fillMaxSize()
+    )
   }
 }
 
@@ -944,31 +918,8 @@ private fun MediaTileSelectedChatColorPreview() {
   }
 }
 
-@DayNightPreviews
 @Composable
-private fun NextButtonPreview() {
-  Previews.Preview {
-    NextButton(
-      mediaSelectionCount = 3,
-      onClick = {}
-    )
-  }
-}
-
-@DayNightPreviews
-@Composable
-private fun NextButtonChatColorPreview() {
-  Previews.Preview {
-    NextButton(
-      mediaSelectionCount = 3,
-      recipientChatColor = Color(0xFF3B7845),
-      onClick = {}
-    )
-  }
-}
-
-@Composable
-private fun rememberPreviewMediaFolders(count: Int): List<MediaFolder> {
+internal fun rememberPreviewMediaFolders(count: Int): List<MediaFolder> {
   return remember(count) {
     (0 until count).map { index ->
       MediaFolder(

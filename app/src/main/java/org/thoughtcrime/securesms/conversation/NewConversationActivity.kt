@@ -14,6 +14,12 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.ActivityResultLauncher
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Icon
@@ -38,24 +44,28 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.rx3.await
+import org.signal.core.models.recipients.RecipientId
 import org.signal.core.ui.compose.AllDevicePreviews
 import org.signal.core.ui.compose.Dialogs
 import org.signal.core.ui.compose.DropdownMenus
 import org.signal.core.ui.compose.Previews
+import org.signal.core.ui.compose.Scaffolds
 import org.signal.core.ui.compose.theme.SignalTheme
+import org.signal.remoteconfig.RemoteConfig
 import org.thoughtcrime.securesms.BlockUnblockDialog
 import org.thoughtcrime.securesms.PassphraseRequiredActivity
 import org.thoughtcrime.securesms.R
 import org.thoughtcrime.securesms.components.settings.app.AppSettingsActivity
+import org.thoughtcrime.securesms.contacts.management.delete.DeleteContactActivity
 import org.thoughtcrime.securesms.conversation.NewConversationUiState.UserMessage
 import org.thoughtcrime.securesms.groups.ui.creategroup.CreateGroupActivity
+import org.thoughtcrime.securesms.profiles.manage.EditProfileActivity
+import org.thoughtcrime.securesms.profiles.username.SetUpUsernameBanner
 import org.thoughtcrime.securesms.recipients.Recipient
-import org.thoughtcrime.securesms.recipients.RecipientId
 import org.thoughtcrime.securesms.recipients.ui.RecipientLookupFailureMessage
 import org.thoughtcrime.securesms.recipients.ui.RecipientPicker
 import org.thoughtcrime.securesms.recipients.ui.RecipientPicker.DisplayMode
 import org.thoughtcrime.securesms.recipients.ui.RecipientPickerCallbacks
-import org.thoughtcrime.securesms.recipients.ui.RecipientPickerScaffold
 import org.thoughtcrime.securesms.recipients.ui.RecipientSelection
 import org.thoughtcrime.securesms.recipients.ui.findby.FindByActivity
 import org.thoughtcrime.securesms.recipients.ui.findby.FindByMode
@@ -117,6 +127,15 @@ private fun NewConversationScreen(
     }
   )
 
+  val deleteContactLauncher: ActivityResultLauncher<RecipientId> = rememberLauncherForActivityResult(
+    contract = DeleteContactActivity.Contract(),
+    onResult = { contactName ->
+      if (contactName != null) {
+        viewModel.onRecipientDeleted(contactName)
+      }
+    }
+  )
+
   val coroutineScope = rememberCoroutineScope()
   val callbacks = remember {
     object : NewConversationUiCallbacks {
@@ -135,12 +154,22 @@ private fun NewConversationScreen(
         coroutineScope.launch { viewModel.removeRecipient(recipient) }
       }
 
+      override fun onDelete(recipient: Recipient) {
+        coroutineScope.launch {
+          if (viewModel.checkCanOpenDeleteScreen(recipient)) {
+            deleteContactLauncher.launch(recipient.id)
+          }
+        }
+      }
+
       override fun onBlock(recipient: Recipient) = viewModel.showBlockConfirmation(recipient)
       override fun onBlockConfirmed(recipient: Recipient) {
         coroutineScope.launch { viewModel.blockRecipient(recipient) }
       }
 
       override fun onInviteToSignal() = context.startActivity(AppSettingsActivity.invite(context))
+      override fun onSetUpUsername() = context.startActivity(EditProfileActivity.getIntentForUsernameEdit(context))
+      override fun onSetUpUsernameBannerDismissed() = viewModel.dismissSetUpUsernameBanner()
       override fun onRefresh() = viewModel.refresh()
       override fun onUserMessageDismissed(userMessage: UserMessage) = viewModel.clearUserMessage()
       override fun onContactsListReset() = viewModel.clearShouldResetContactsList()
@@ -193,9 +222,8 @@ private fun NewConversationScreenUi(
 ) {
   val snackbarHostState = remember { SnackbarHostState() }
 
-  RecipientPickerScaffold(
+  Scaffolds.TitlePane(
     title = stringResource(R.string.NewConversationActivity__new_message),
-    forceSplitPane = uiState.forceSplitPaneOnCompactLandscape,
     onNavigateUpClick = callbacks::onBackPressed,
     topAppBarActions = { TopAppBarActions(callbacks) },
     snackbarHostState = snackbarHostState,
@@ -276,6 +304,8 @@ private interface NewConversationUiCallbacks :
   fun onRemoveConfirmed(recipient: Recipient)
   fun onBlockConfirmed(recipient: Recipient)
   fun onUserMessageDismissed(userMessage: UserMessage)
+  fun onSetUpUsername()
+  fun onSetUpUsernameBannerDismissed()
   fun onBackPressed()
 
   object Empty : NewConversationUiCallbacks {
@@ -290,12 +320,15 @@ private interface NewConversationUiCallbacks :
     override fun onVideoCall(recipient: Recipient) = Unit
     override fun onRemove(recipient: Recipient) = Unit
     override fun onRemoveConfirmed(recipient: Recipient) = Unit
+    override fun onDelete(recipient: Recipient) = Unit
     override fun onBlock(recipient: Recipient) = Unit
     override fun onBlockConfirmed(recipient: Recipient) = Unit
     override fun onInviteToSignal() = Unit
     override fun onRefresh() = Unit
     override fun onContactsListReset() = Unit
     override fun onUserMessageDismissed(userMessage: UserMessage) = Unit
+    override fun onSetUpUsername() = Unit
+    override fun onSetUpUsernameBannerDismissed() = Unit
     override fun onBackPressed() = Unit
   }
 }
@@ -321,7 +354,20 @@ private fun NewConversationRecipientPicker(
         findByPhoneNumber = callbacks
       )
     },
-    modifier = modifier.fillMaxSize()
+    modifier = modifier.fillMaxSize(),
+    belowSearchBar = {
+      AnimatedVisibility(
+        visible = uiState.showSetUpUsernameBanner,
+        enter = fadeIn(tween(150)) + expandVertically(tween(200)),
+        exit = fadeOut(tween(100)) + shrinkVertically(tween(200))
+      ) {
+        SetUpUsernameBanner(
+          onSetUpClick = callbacks::onSetUpUsername,
+          onDismissClick = callbacks::onSetUpUsernameBannerDismissed,
+          modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
+        )
+      }
+    }
   )
 }
 
@@ -341,7 +387,10 @@ private fun UserMessagesHost(
 
     is UserMessage.Info.RecipientRemoved -> LaunchedEffect(userMessage) {
       snackbarHostState.showSnackbar(
-        message = resources.getString(R.string.NewConversationActivity__s_has_been_removed, userMessage.recipient.getDisplayName(context))
+        message = resources.getString(
+          if (RemoteConfig.contactDelete) R.string.NewConversationActivity__s_has_been_hidden else R.string.NewConversationActivity__s_has_been_removed,
+          userMessage.recipient.getDisplayName(context)
+        )
       )
       onDismiss(userMessage)
     }
@@ -349,6 +398,13 @@ private fun UserMessagesHost(
     is UserMessage.Info.RecipientBlocked -> LaunchedEffect(userMessage) {
       snackbarHostState.showSnackbar(
         message = resources.getString(R.string.NewConversationActivity__s_has_been_blocked, userMessage.recipient.getDisplayName(context))
+      )
+      onDismiss(userMessage)
+    }
+
+    is UserMessage.Info.RecipientDeleted -> LaunchedEffect(userMessage) {
+      snackbarHostState.showSnackbar(
+        message = resources.getString(R.string.NewConversationActivity__s_was_deleted, userMessage.contactName)
       )
       onDismiss(userMessage)
     }
@@ -381,11 +437,21 @@ private fun UserMessagesHost(
     }
 
     is UserMessage.Prompt.ConfirmRemoveRecipient -> Dialogs.SimpleAlertDialog(
-      title = stringResource(R.string.NewConversationActivity__remove_s, userMessage.recipient.getShortDisplayName(context)),
-      body = stringResource(R.string.NewConversationActivity__you_wont_see_this_person),
-      confirm = stringResource(R.string.NewConversationActivity__remove),
+      title = stringResource(
+        if (RemoteConfig.contactDelete) R.string.NewConversationActivity__hide_s else R.string.NewConversationActivity__remove_s,
+        userMessage.recipient.getShortDisplayName(context)
+      ),
+      body = stringResource(if (RemoteConfig.contactDelete) R.string.NewConversationActivity__this_person_wont_appear else R.string.NewConversationActivity__you_wont_see_this_person),
+      confirm = stringResource(if (RemoteConfig.contactDelete) R.string.NewConversationActivity__hide else R.string.NewConversationActivity__remove),
       dismiss = stringResource(android.R.string.cancel),
       onConfirm = { onRemoveConfirmed(userMessage.recipient) },
+      onDismiss = { onDismiss(userMessage) }
+    )
+
+    is UserMessage.Prompt.CannotDeleteSystemContact -> Dialogs.SimpleMessageDialog(
+      title = stringResource(R.string.NewConversationActivity__cant_delete_s, userMessage.recipient.getShortDisplayName(context)),
+      message = stringResource(R.string.NewConversationActivity__remove_from_system_contacts_first),
+      dismiss = stringResource(android.R.string.ok),
       onDismiss = { onDismiss(userMessage) }
     )
 
@@ -405,9 +471,7 @@ private fun UserMessagesHost(
 private fun NewConversationScreenPreview() {
   Previews.Preview {
     NewConversationScreenUi(
-      uiState = NewConversationUiState(
-        forceSplitPaneOnCompactLandscape = false
-      ),
+      uiState = NewConversationUiState(),
       callbacks = NewConversationUiCallbacks.Empty
     )
   }
